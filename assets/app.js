@@ -6,8 +6,6 @@
 
   var BANK = window.SURVEY_BANK;
   var I = window.I18N;
-  // Never guess a destination if a network error dropped one of the deployment files.
-  if (!BANK || !I || !window.SURVEY_CONFIG) return;
   var SCHEMA = 'expert-rubric-survey/response-v2';
   var G = {}, IT = {}, PR = {};
   BANK.groups.forEach(function (g) { G[g.id] = g; });
@@ -29,15 +27,12 @@
   var KEY_DONE = 'ers2:submitted:' + BANK.version;
   var KEY_LOCAL = 'ers2:local-response:';
   var params = new URLSearchParams(location.search);
-  // Previewing a design must not read or overwrite a participant's draft or receipt.
-  if (params.get('preview') === '1') { KEY_DRAFT += ':preview'; KEY_DONE += ':preview'; }
-  var CFG = window.SURVEY_CONFIG;
-  // Only deployment configuration can supply collectors. Never take a URL from a survey link.
-  var ENDPOINTS = (CFG.endpoints && CFG.endpoints.length ? CFG.endpoints : [CFG.endpoint || ''])
-    .map(function (e) { return e ? e.replace(/\/?$/, '/') : ''; })
-    .filter(function (e, i, all) { return all.indexOf(e) === i && (e || location.protocol !== 'file:'); });
-  var LOCAL_ONLY = params.get('offline') === '1' || !ENDPOINTS.length;
-  var preferred, pending, retryTimer, retryCount = 0, lastTry = 0;
+  var CFG = window.SURVEY_CONFIG || {};
+  // One or more collection endpoints (tried in order). '' = the server that serves this page.
+  var ENDPOINTS = (CFG.endpoints && CFG.endpoints.length ? CFG.endpoints : [CFG.endpoint || '']).map(function (e) { return e ? e.replace(/\/?$/, '/') : ''; });
+  var API_BASE = ENDPOINTS[0];
+  var DEPLOYED = ENDPOINTS.some(function (e) { return !!e; });   // a remote collector is configured (published site)
+  function apiURL(p) { return API_BASE + p; }
 
   var $main = document.getElementById('main');
   var $top = document.getElementById('topbar');
@@ -47,12 +42,17 @@
   var $live = document.getElementById('live');
 
   var S = null;
-  var ui = { mode: 'checking', healthPromise: null, restored: false, storageOK: true, done: null, showEn: {}, allocating: false, allocFailed: false,
+  var ui = { mode: 'checking', healthPromise: null, restored: false, storageOK: true, done: null, showEn: {},
     openDetails: {}, modal: null, modalReturn: null, error: '', submitting: false };
 
   // ------------------------------------------------------------------ utilities
   function nowISO() { return new Date().toISOString(); }
   function rndInt(n) { var a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] % n; }
+  function shuffle(arr) {
+    var a = arr.slice();
+    for (var i = a.length - 1; i > 0; i--) { var j = rndInt(i + 1); var t = a[i]; a[i] = a[j]; a[j] = t; }
+    return a;
+  }
   function uuid() {
     try { if (crypto.randomUUID) return crypto.randomUUID(); } catch (e) { /* insecure context */ }
     var b = new Uint8Array(16); crypto.getRandomValues(b);
@@ -129,131 +129,34 @@
   function live(msg) { $live.textContent = ''; setTimeout(function () { $live.textContent = msg; }, 40); }
 
   // ------------------------------------------------------------------ state
-  // Williams squares: separate, frozen treatment permutations for each task.
-  // Position counts differ by at most one for every prefix of allocated rows.
-  // For odd n the second square reverses the first to balance directed neighbours.
-  var LABELS = {
-    pages: [0,1,4,2,8,5,3,6,7], top: [3,8,0,1,7,2,6,5,4],
-    G01: [3,4,1,5,0,2], G02: [0,2,3,1,5,4], G03: [3,1,2,0],
-    G04: [0,4,5,1,3,2], G05: [1,0,2,3], G06: [1,0],
-    G07: [2,1,3,0], G08: [0,2,1], G09: [1,2,0]
-  };
-  var ROWS = { 9:[0,4,7,2,5,8,1,6,3], 6:[0,2,5,3,1,4], 4:[0,3,1,2], 3:[0,2,1], 2:[0,1] };
-  function williams(ids, key, design) {
-    var n = ids.length, k = design.slot - 1;
-    var row = (ROWS[n][k % n] + design.shift) % n;
-    var order = ids.map(function (_, j) {
-      var delta = j % 2 ? (j + 1) / 2 : -j / 2;
-      return ids[LABELS[key][(n + row + delta) % n]];
-    });
-    if (n % 2 && Math.floor(k / n) % 2) order.reverse();
-    return order;
-  }
-  function useSteps(order) {
-    STEPS = ['info'].concat(order.map(function (id) { return 'g:' + id; })).concat(['top','missing','review']);
-  }
-  function assignOrder(slot, shift, source) {
-    var d = S.design = { name: 'williams-v1', slot: slot, shift: shift, source: source };
-    S.group_order = williams(GROUP_IDS, 'pages', d);
-    useSteps(S.group_order);
-    S.top.display_order = williams(GROUP_IDS, 'top', d);
-    GROUP_IDS.forEach(function (gid) {
-      var g = S.groups[gid];
-      g.display_order = williams(UNITS[gid].ids, gid, d);
-      if (g.display_order.length === 6) {
-        g.split = { phase: 0, parts: [0,3].map(function (i) {
-          return { ids: g.display_order.slice(i, i + 3), ranking: [], unable: [] };
-        }), picks: [] };
-      }
-    });
-    save();
-  }
-  function useLocalOrder() {
-    var n = Number(lsGet('ers2:local-order-v1')) || 0;
-    lsSet('ers2:local-order-v1', String((n + 1) % 36));
-    assignOrder((n % 36) + 1, rndShift(), 'local');
-  }
-  function rndShift() {
-    var key = 'ers2:local-shift-v1', v = lsGet(key);
-    if (v !== null && /^([0-9]|[12][0-9]|3[0-5])$/.test(v)) return Number(v);
-    var shift = rndInt(36); lsSet(key, String(shift)); return shift;
-  }
-  function startOrder() {
-    if (ui.allocating || !stepComplete(0)) return;
-    if (S.design) return goStep(1);
-    if (S.data_origin === 'preview') {
-      var row = Number(params.get('slot'));
-      assignOrder(Number.isInteger(row) && row >= 1 && row <= 36 ? row : 1, 0, 'preview');
-      return goStep(1);
-    }
-    if (LOCAL_ONLY) { useLocalOrder(); return goStep(1); }
-    // No participant details leave the device here. A retry reuses the same random ID.
-    var target = S, bases = ENDPOINTS.slice();
-    if (bases.indexOf(preferred) > 0) bases.unshift(bases.splice(bases.indexOf(preferred), 1)[0]);
-    ui.allocating = true; ui.allocFailed = false; render();
-    function attempt() {
-      if (target !== S || !ui.allocating) return;
-      if (!bases.length) {
-        ui.allocating = false; ui.allocFailed = true; render();
-        var alert = document.getElementById('order-error');
-        if (alert) alert.scrollIntoView({block:'center'});
-        return;
-      }
-      requestJSON(bases.shift() + 'api/order', JSON.stringify({response_id:target.response_id, data_origin:'real'}), 9500).then(function (r) {
-        if (target !== S || !ui.allocating) return;
-        var j = r && r.data;
-        if (!j || r.status !== 200 || j.response_id !== S.response_id || j.design !== 'williams-v1' ||
-            !Number.isInteger(j.slot) || j.slot < 1 || j.slot > 36 || !Number.isInteger(j.shift) || j.shift < 0 || j.shift >= 36) {
-          return attempt();
-        }
-        ui.allocating = false;
-        assignOrder(j.slot, j.shift, 'server');
-        if (stepComplete(0)) goStep(1); else render();
-      });
-    }
-    attempt();
-  }
-
   function newState() {
-    ui.allocating = false; ui.allocFailed = false;
-    useSteps(GROUP_IDS);
     var lang = params.get('lang');
     if (['zh', 'en', 'bi'].indexOf(lang) < 0) lang = 'bi';
     var groups = {};
     GROUP_IDS.forEach(function (gid) {
       var u = UNITS[gid];
-      groups[gid] = { level: u.level, parent_id: u.parent_id, display_order: u.ids.slice(), ranking: [], unable: [], completed_at: null };
+      groups[gid] = { level: u.level, parent_id: u.parent_id, display_order: shuffle(u.ids), ranking: [], unable: [], completed_at: null };
     });
     return {
       schema: SCHEMA, response_id: uuid(), bank_version: BANK.version,
       data_origin: params.get('preview') === '1' ? 'preview' : 'real', mode: null,
       lang: lang, lang_history: [{ lang: lang, at: nowISO() }], started_at: nowISO(), updated_at: nowISO(),
       step: 0, max_step: 0, respondent: { name: '', affiliation: '', areas: [], area_other: '', stage: '', stage_other: '', years: '' },
-      group_order: GROUP_IDS.slice(), design: null, groups: groups, top: { display_order: GROUP_IDS.slice(), ranking: [], unable: [] }, suggestions: []
+      groups: groups, top: { display_order: shuffle(GROUP_IDS), ranking: [], unable: [] }, suggestions: []
     };
   }
   function save() { if (!S || ui.done) return; S.updated_at = nowISO(); lsSet(KEY_DRAFT, JSON.stringify(S)); }
-  function commit(fn, msg) {
-    var p = currentSplit(), final = p && p.phase === 3 ? rc(STEPS[S.step].slice(2)) : null;
-    var before = final && JSON.stringify(final);
-    fn();
-    if (final && before !== JSON.stringify(final)) p.edited = true;
-    save(); render(); if (msg) live(msg);
-  }
+  function commit(fn, msg) { fn(); save(); render(); if (msg) live(msg); }
   function rc(ctx) {
     if (ctx === 'top') return { ranking: S.top.ranking, unable: S.top.unable, ids: S.top.display_order };
     var g = S.groups[ctx];
-    if (g.split && g.split.phase < 2) return g.split.parts[g.split.phase];
     return { ranking: g.ranking, unable: g.unable, ids: g.display_order };
   }
   function rankDone(ctx) { var r = rc(ctx); return r.ranking.length + r.unable.length === r.ids.length; }
   function stepComplete(i) {
     var s = STEPS[i];
-    if (s === 'info') { var w = S.respondent; return !!(w.areas.length && w.stage); }
-    if (s.indexOf('g:') === 0) {
-      var g = S.groups[s.slice(2)];
-      return (!g.split || g.split.phase === 3) && rankDone(s.slice(2));
-    }
+    if (s === 'info') { var w = S.respondent; return !!(w.name.trim() && w.areas.length && w.stage); }
+    if (s.indexOf('g:') === 0) return rankDone(s.slice(2));
     if (s === 'top') return rankDone('top');
     return s === 'missing';
   }
@@ -274,53 +177,6 @@
   }
 
   // ------------------------------------------------------------------ ranking operations
-  // The full ranking stays empty until both triples and their merge are complete.
-  // At most five cross-triple comparisons are needed. Never concatenate independent ranks.
-  function currentSplit() {
-    var key = STEPS[S.step];
-    return key && key.indexOf('g:') === 0 ? S.groups[key.slice(2)].split : null;
-  }
-  function remaining(p) {
-    return p.parts.map(function (part) {
-      return part.ranking.filter(function (id) { return p.picks.indexOf(id) < 0; });
-    });
-  }
-  function updateMerge(g) {
-    var p = g.split, rem = remaining(p);
-    if (rem[0].length && rem[1].length) { p.phase = 2; return; }
-    g.ranking = p.picks.concat(rem[0], rem[1]);
-    g.unable = p.parts[0].unable.concat(p.parts[1].unable);
-    p.phase = 3;
-  }
-  function stageRender() {
-    save(); render();
-    var head = document.getElementById('split-title');
-    if (head) { head.focus({preventScroll:true}); head.scrollIntoView({block:'start'}); }
-  }
-  function splitNext(p, gid) {
-    if (p.phase >= 2 || !rankDone(gid)) return;
-    if (p.phase === 0) p.phase = 1; else updateMerge(S.groups[gid]);
-    stageRender();
-  }
-  function splitBack(p, gid) {
-    if (p.phase === 3) {
-      S.groups[gid].ranking = []; S.groups[gid].unable = [];
-      S.groups[gid].completed_at = null;
-    }
-    if (p.picks.length) { p.picks.pop(); p.phase = 2; }
-    else p.phase = p.phase === 1 ? 0 : 1;
-    stageRender();
-  }
-  function pickWinner(gid, id) {
-    var g = S.groups[gid], p = g.split;
-    if (p.phase !== 2 || !remaining(p).some(function (q) { return q[0] === id; })) return;
-    p.picks.push(id); updateMerge(g); stageRender();
-  }
-  function canAdvance() {
-    var p = currentSplit();
-    return p && p.phase < 2 ? rankDone(STEPS[S.step].slice(2)) : stepComplete(S.step);
-  }
-
   function toggleRank(ctx, id) {
     var r = rc(ctx), i = r.ranking.indexOf(id);
     if (i >= 0) { r.ranking.splice(i, 1); return P('announce_removed', { name: nm(id) }); }
@@ -348,12 +204,12 @@
   }
   function markGroupTime() {
     var s = STEPS[S.step];
-    if (s.indexOf('g:') === 0 && stepComplete(S.step)) S.groups[s.slice(2)].completed_at = nowISO();
+    if (s.indexOf('g:') === 0 && rankDone(s.slice(2))) S.groups[s.slice(2)].completed_at = nowISO();
   }
 
   // ------------------------------------------------------------------ navigation
   function goStep(i) {
-    if (i < 0 || i >= STEPS.length || i > firstIncomplete() || (i > 0 && !S.design)) return;
+    if (i < 0 || i >= STEPS.length || i > firstIncomplete()) return;
     markGroupTime();
     S.step = i; S.max_step = Math.max(S.max_step || 0, i); ui.error = '';
     save(); render(); focusMain();
@@ -361,43 +217,26 @@
   function focusMain() { try { $main.focus({ preventScroll: true }); } catch (e) { $main.focus(); } window.scrollTo(0, 0); }
 
   // ------------------------------------------------------------------ server / submit
-  // The deadline covers the JSON body too. Older WebViews may lack AbortController.
-  function requestJSON(url, body, timeout) {
-    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
-    var opts = { cache: 'no-store', credentials: 'omit', redirect: 'error' };
-    if (ctl) opts.signal = ctl.signal;
-    if (body) {
-      opts.method = 'POST';
-      opts.body = body;
-      // The relay reads JSON from the body. Safelisted MIME avoids a second cross-origin round trip.
-      opts.headers = { 'Content-Type': 'text/plain;charset=UTF-8' };
-    }
-    return new Promise(function (resolve) {
-      var timer = setTimeout(function () { resolve(null); if (ctl) ctl.abort(); }, timeout);
-      function finish(result) { clearTimeout(timer); resolve(result); }
-      Promise.resolve().then(function () { return fetch(url, opts); }).then(function (r) {
-        return r.json().then(function (data) { return { status: r.status, data: data || {} }; });
-      }).then(finish, function () { finish(null); });
-    });
+  function healthOf(base) {
+    var ctl = new AbortController();
+    var t = setTimeout(function () { ctl.abort(); }, 10000);   // mobile networks can be slow to open a TLS connection
+    return fetch(base + 'api/health', { cache: 'no-store', signal: ctl.signal })
+      .then(function (r) { clearTimeout(t); return r.json().then(function (j) { return r.ok && j.mode === 'server' && j.bank_version === BANK.version; }); })
+      .catch(function () { return false; });
   }
-  // A probe is a hint, never a prerequisite for submitting.
   function checkHealth() {
-    if (LOCAL_ONLY) { ui.mode = 'offline'; return Promise.resolve(); }
-    return new Promise(function (resolve) {
-      var left = ENDPOINTS.length, finished = false;
-      ENDPOINTS.forEach(function (base) {
-        requestJSON(base + 'api/health', null, 10000).then(function (r) {
-          if (finished) return;
-          if (r && r.status === 200 && r.data.mode === 'server' && r.data.bank_version === BANK.version) {
-            preferred = base;
-            ui.mode = 'server';
-          } else if (--left) return;
-          else ui.mode = 'offline';
-          finished = true;
-          resolve();
-        });
-      });
-    });
+    if ((location.protocol === 'file:' && !ENDPOINTS[0]) || params.get('offline') === '1') { ui.mode = 'offline'; return Promise.resolve(); }
+    var i = 0, pass = 0;
+    function tryNext() {
+      if (i >= ENDPOINTS.length) {
+        if (DEPLOYED && pass === 0) { pass = 1; i = 0; return new Promise(function (res) { setTimeout(res, 1500); }).then(tryNext); }  // one more round
+        ui.mode = 'offline'; return Promise.resolve();
+      }
+      var base = ENDPOINTS[i++];
+      if (!base && location.protocol === 'file:') return tryNext();
+      return healthOf(base).then(function (ok) { if (ok) { API_BASE = base; ui.mode = 'server'; return null; } return tryNext(); });
+    }
+    return tryNext();
   }
   function buildResponse(final) {
     var groups = {};
@@ -408,12 +247,11 @@
     var w = S.respondent;
     return {
       schema: SCHEMA, response_id: S.response_id, bank_version: S.bank_version, data_origin: S.data_origin,
-      wording_version: BANK.wording_version,
       mode: ui.mode === 'server' ? 'server' : 'offline', lang: S.lang, lang_history: S.lang_history.slice(),
       started_at: S.started_at, submitted_at: final ? nowISO() : null, draft_copy: !final,
       respondent: { name: w.name.trim(), affiliation: w.affiliation.trim(), areas: w.areas.slice(), area_other: w.areas.indexOf('other') >= 0 ? w.area_other.trim() : '',
         stage: w.stage, stage_other: w.stage === 'other' ? w.stage_other.trim() : '', years: w.years },
-      step_order: STEPS.slice(), order_design: S.design,
+      step_order: STEPS.slice(),
       groups: groups,
       top: { display_order: S.top.display_order.slice(), ranking: S.top.ranking.slice(), unable: S.top.unable.slice() },
       suggestions: S.suggestions.map(function (s) {
@@ -431,85 +269,86 @@
     document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   }
-  function readLocal(id) {
-    try {
-      var resp = JSON.parse(lsGet(KEY_LOCAL + id));
-      return resp && resp.response_id === id && resp.schema === SCHEMA &&
-        resp.bank_version === BANK.version && resp.draft_copy === false && resp.submitted_at ? resp : null;
-    } catch (e) { return null; }
-  }
-  function submit() {
-    if (ui.submitting || ui.done || firstIncomplete() < STEPS.length - 1) return;
-    pending = buildResponse(true);
-    pending.mode = LOCAL_ONLY ? 'offline' : 'server';
-    ui.done = { mode: LOCAL_ONLY ? 'offline' : 'pending', response_id: pending.response_id, saved_at: nowISO(), lang: S.lang };
-    // Keep the draft if either write fails. The live copy is still available for retry/export.
-    if (lsSet(KEY_LOCAL + pending.response_id, JSON.stringify(pending)) && lsSet(KEY_DONE, JSON.stringify(ui.done))) {
-      lsDel(KEY_DRAFT);
+  function markDone(info) { lsSet(KEY_DONE, JSON.stringify(info)); lsDel(KEY_DRAFT); ui.done = info; ui.submitting = false; render(); focusMain(); }
+  function submit(retried) {
+    if (ui.submitting || firstIncomplete() < STEPS.length - 1) return;
+    var resp = buildResponse(true);
+    ui.submitting = true; ui.error = ''; render();
+    if (ui.mode === 'server') {
+      postResponse(resp, retried);
+      return;
     }
-    if (LOCAL_ONLY) { render(); focusMain(); downloadJSON(pending); }
-    else sendPending();
-  }
-  function sendPending() {
-    if (LOCAL_ONLY || ui.submitting || !pending || !ui.done || ui.done.response_id !== pending.response_id) return;
-    clearTimeout(retryTimer);
-    // Old "save locally" actions never authorize automatic transfer. Only the retry button opts in.
-    if (ui.done.mode === 'offline') {
-      ui.done.mode = 'pending';
-      if (readLocal(pending.response_id)) lsSet(KEY_DONE, JSON.stringify(ui.done));
-    }
-    ui.submitting = true; ui.error = ''; lastTry = Date.now(); render(); focusMain();
-    var id = pending.response_id, body = JSON.stringify(pending);
-    var bases = ENDPOINTS.slice();
-    if (preferred !== undefined) bases = [preferred].concat(bases.filter(function (b) { return b !== preferred; }));
-
-    function fail(reason) {
-      ui.submitting = false;
-      ui.error = reason || '';
-      render(); live(reason || P('pending_title'));
-      if (!reason && retryCount < 2) {
-        retryTimer = setTimeout(resumePending, [15000, 60000][retryCount++]);
-      }
-    }
-    function attempt() {
-      if (!bases.length) { fail(); return; }
-      var base = bases.shift();
-      requestJSON(base + 'api/submit', body, 12000).then(function (r) {
-        var j = r && r.data;
-        var duplicate = r && r.status === 409 && j.error === 'duplicate';
-        if (r && j.response_id === id && ((r.status === 200 && j.ok === true) || duplicate)) {
-          ui.done = { mode: 'server', response_id: id, received_at: j.received_at, duplicate: duplicate, lang: S.lang };
-          // Don't clear another response if someone started one in a different tab.
-          var current = loadDraft();
-          var marker = lsGet(KEY_DONE);
-          try { marker = marker && JSON.parse(marker); } catch (e) { marker = null; }
-          if ((!current || current.response_id === id) && (!marker || marker.response_id === id)) {
-            if (!lsSet(KEY_DONE, JSON.stringify(ui.done))) lsDel(KEY_DONE);
-            if (current) lsDel(KEY_DRAFT);
-          }
-          lsDel(KEY_LOCAL + id);
-          pending = null; ui.submitting = false; ui.mode = 'server'; render(); focusMain();
-          return;
-        }
-        if (r && (r.status === 400 || r.status === 413 || r.status === 422) && j.error === 'invalid') {
-          fail(P('submit_error', { msg: j.detail || ('HTTP ' + r.status) }));
-          return;
-        }
-        attempt();
+    if (DEPLOYED) {      // the page loaded while the network was down: try to reconnect before saving locally
+      checkHealth().then(function () {
+        if (ui.mode === 'server') { render(); postResponse(resp, true); }
+        else saveLocally(resp, true);
       });
+      return;
     }
-    attempt();
+    saveLocally(resp, false);
   }
-  function resumePending() {
-    if (!ui.done || ui.done.mode !== 'pending' || ui.error || document.hidden || Date.now() - lastTry < 3000) return;
-    sendPending();
+  function saveLocally(resp, pending) {
+    lsSet(KEY_LOCAL + resp.response_id, JSON.stringify(resp));
+    if (!pending) downloadJSON(resp);
+    markDone({ mode: 'offline', pending: !!pending, response_id: resp.response_id, saved_at: nowISO(), lang: S.lang });
+    if (pending) startResendLoop();
   }
-  window.addEventListener('online', function () {
-    if (ui.done) resumePending();
-    else if (!LOCAL_ONLY && ui.mode === 'offline') probe();
-  });
-  window.addEventListener('pageshow', resumePending);
-  document.addEventListener('visibilitychange', resumePending);
+  /** A response saved while the collector was unreachable is re-sent automatically (now, every 30 s while the
+      page is open, and every time the link is opened again) until the collector confirms it. */
+  var resendTimer = null;
+  function resendPending(manual) {
+    var d = ui.done;
+    if (!d || d.mode !== 'offline' || !d.pending || ui.resending) return Promise.resolve(false);
+    var raw = lsGet(KEY_LOCAL + d.response_id);
+    if (!raw) return Promise.resolve(false);
+    ui.resending = true; if (manual) render();
+    return checkHealth().then(function () {
+      if (ui.mode !== 'server') return false;
+      return fetch(apiURL('api/submit'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: raw })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return r.ok || (r.status === 409 && j.error === 'duplicate') ? j : null; }); })
+        .catch(function () { return null; })
+        .then(function (j) {
+          if (!j) return false;
+          var info = { mode: 'server', response_id: d.response_id, received_at: j.received_at, resent: true, lang: d.lang };
+          lsSet(KEY_DONE, JSON.stringify(info)); ui.done = info;
+          if (resendTimer) { clearInterval(resendTimer); resendTimer = null; }
+          return true;
+        });
+    }).then(function (ok) {
+      ui.resending = false;
+      if (manual && !ok) ui.resendFailed = true;
+      render(); return ok;
+    });
+  }
+  function startResendLoop() {
+    if (resendTimer) return;
+    resendTimer = setInterval(function () { resendPending(false); }, 30000);
+    setTimeout(function () { resendPending(false); }, 3000);
+  }
+  function postResponse(resp, retried) {
+      fetch(apiURL('api/submit'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(resp) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return [r, j]; }); })
+        .then(function (rj) {
+          var r = rj[0], j = rj[1];
+          if (r.ok || (r.status === 409 && j.error === 'duplicate')) {
+            markDone({ mode: 'server', response_id: resp.response_id, received_at: j.received_at, duplicate: r.status === 409, lang: S.lang });
+            return;
+          }
+          ui.submitting = false; ui.error = P('submit_error', { msg: j.detail || ('HTTP ' + r.status) }); render(); live(ui.error);
+        })
+        .catch(function () {
+          if (!retried && ENDPOINTS.length > 1) {      // network failure: look for another reachable endpoint and retry once
+            checkHealth().then(function () {
+              if (ui.mode === 'server') postResponse(resp, true);
+              else if (DEPLOYED) saveLocally(resp, true);
+              else { ui.submitting = false; ui.error = P('submit_error', { msg: I.err_network }); render(); live(ui.error); }
+            });
+            return;
+          }
+          if (DEPLOYED) { saveLocally(resp, true); return; }   // keep it and re-send automatically later
+          ui.submitting = false; ui.error = P('submit_error', { msg: I.err_network }); render(); live(ui.error);
+        });
+  }
 
   // ------------------------------------------------------------------ rendering helpers
   function attrsFor(act, ctx, id) {
@@ -531,7 +370,7 @@
       d.related.forEach(function (x) { rb += '<div class="def def-rel"><p class="def-crit" lang="en">' + esc(x.criterion_en) + '</p><p lang="en">' + esc(x.definition_en) + '</p></div>'; });
       body += det(keyPrefix + ':rel:' + item.id, T('related_defs', { n: d.related.length }), rb, 'defs-more');
     }
-    return det(keyPrefix + ':defs:' + item.id, T('defs_label', null, true), body, 'defs');
+    return det(keyPrefix + ':defs:' + item.id, '<span lang="zh-CN">英文原始定义</span> / <span lang="en">Original English definitions</span>', body, 'defs');
   }
   function itemDetailHTML(item, keyPrefix) {
     var k = 'i:' + item.id;
@@ -566,13 +405,8 @@
   }
   function navBar(statusHTML, ok) {
     var i = S.step, last = i === STEPS.length - 1;
-    var p = currentSplit();
-    var label = ui.allocating ? 'assigning' : ui.allocFailed && i === 0 ? 'retry_order' :
-      p && p.phase < 2 ? (p.phase === 0 ? 'next_three' : 'compare_next') : 'next';
-    var next = last || (p && p.phase === 2) ? '' : '<button type="button" class="btn primary" data-act="next" data-testid="next"' +
-      (canAdvance() && !ui.allocating ? '' : ' disabled') + '>' + T(label, null, true) + ' →</button>';
-    var prev = i > 0 ? '<button type="button" class="btn" data-act="prev" data-testid="prev">← ' +
-      T(p && p.phase === 2 && p.picks.length ? 'undo_pick' : 'prev', null, true) + '</button>' : '';
+    var next = last ? '' : '<button type="button" class="btn primary" data-act="next" data-testid="next"' + (stepComplete(i) ? '' : ' disabled') + '>' + T('next', null, true) + ' →</button>';
+    var prev = i > 0 ? '<button type="button" class="btn" data-act="prev" data-testid="prev">← ' + T('prev', null, true) + '</button>' : '';
     var sub = last ? submitButton() : '';
     return '<div class="actionbar"><div class="ab-inner"><div class="ab-status' + (ok ? ' ok' : '') + '" data-testid="ab-status">' + (statusHTML || '') + '</div><div class="ab-btns">' + prev + next + sub + '</div></div></div>';
   }
@@ -597,10 +431,9 @@
   }
   function renderStatus() {
     if (ui.done) { $status.innerHTML = ''; return; }
-    var parts = [], m = ui.mode === 'checking' ? 'mode_checking' : ui.mode === 'server' ? 'mode_server' : 'mode_offline';
-    if (ui.mode === 'offline' && !LOCAL_ONLY) m = 'mode_unreachable';
-    parts.push('<span class="mode mode-' + ui.mode + '" data-testid="mode"><span class="long">' + T(m, null, true) + '</span><span class="short">' + T(m + '_short', null, true) + '</span></span>');
-    if (m === 'mode_unreachable') parts.push('<button type="button" class="link-btn" data-act="retry-connect">' + T('retry_connect', null, true) + '</button>');
+    var parts = [], m = ui.mode === 'checking' ? 'mode_checking' : ui.mode === 'server' ? 'mode_server' : DEPLOYED ? 'mode_unreachable' : 'mode_offline';
+    parts.push('<span class="mode mode-' + ui.mode + (DEPLOYED && ui.mode === 'offline' ? ' mode-unreachable' : '') + '" data-testid="mode"><span class="long">' + T(m, null, true) + '</span><span class="short">' + T(m + '_short', null, true) + '</span></span>');
+    if (DEPLOYED && ui.mode === 'offline') parts.push('<button type="button" class="link-btn" data-act="retry-connect" data-testid="retry-connect">' + T('retry_connect', null, true) + '</button>');
     if (S && S.data_origin === 'preview') parts.push('<span class="mode mode-preview"><span class="long">' + T('mode_preview', null, true) + '</span><span class="short">' + T('mode_preview_short', null, true) + '</span></span>');
     if (!ui.storageOK) parts.push('<span class="warn">' + T('storage_unavailable', null, true) + '</span>');
     if (ui.restored) parts.push('<span class="restored">' + T('draft_restored', null, true) + ' <button type="button" class="link-btn" data-act="start-over">' + T('start_over', null, true) + '</button></span>');
@@ -608,7 +441,7 @@
   }
   function renderProgress() {
     if (ui.done || !S) { $progress.innerHTML = ''; return; }
-    var reach = S.step === 0 && !S.max_step ? 0 : firstIncomplete(), n = STEPS.length - 1;
+    var reach = firstIncomplete(), n = STEPS.length - 1;   // step 0 (about you) is preparation, not counted
     var segs = STEPS.map(function (s, i) {
       var cls = (i === S.step ? 'cur' : '') + (stepComplete(i) && i <= (S.max_step || 0) ? ' seg-done' : '') + (i <= reach ? '' : ' locked');
       return '<li class="' + cls + (i === 0 ? ' seg-prep' : '') + '"><button type="button" ' + attrsFor('goto', null, String(i)) + (i === S.step ? ' aria-current="step"' : '') + (i <= reach && i !== S.step ? '' : ' disabled') +
@@ -625,10 +458,12 @@
     var areas = AREAS.map(function (a) {
       return '<label class="check"><input type="checkbox" id="area-' + a + '" data-act="info-area" value="' + a + '"' + (w.areas.indexOf(a) >= 0 ? ' checked' : '') + '> ' + T('area_' + a, null, true) + '</label>';
     }).join('');
-    var h = '<div class="step step-info" data-testid="step-info">' + promptBox() +
-      '<p class="instr">' + T('intro_overview') + '</p>' +
+    var h = '<div class="step step-info" data-testid="step-info">' +
+      (DEPLOYED && ui.mode === 'offline' ? '<div class="alert alert-warn" role="status" data-testid="unreachable-notice">' + T('unreachable_notice') + '</div>' : '') + promptBox() +
+      '<p class="instr">' + T('intro_overview', { n: STEPS.length - 1 }) + '</p>' +
+      '<p class="legend">' + T('legend') + '</p>' +
       '<form class="info-form" id="info-form" autocomplete="on" novalidate><h2>' + T('about_you') + '</h2>' +
-      '<div class="field"><label for="f-name">' + T('f_name', null, true) + '</label><input id="f-name" data-act="info" name="nickname" type="text" maxlength="200" autocomplete="nickname" value="' + esc(w.name) + '"></div>' +
+      '<div class="field"><label for="f-name">' + T('f_name', null, true) + ' <span class="req">*</span></label><input id="f-name" data-act="info" name="name" type="text" maxlength="200" autocomplete="name" value="' + esc(w.name) + '" required></div>' +
       '<div class="field"><label for="f-aff">' + T('f_aff', null, true) + '</label><input id="f-aff" data-act="info" name="affiliation" type="text" maxlength="300" autocomplete="organization" value="' + esc(w.affiliation) + '"></div>' +
       '<fieldset class="field"><legend>' + T('f_areas', null, true) + ' <span class="req">*</span></legend><div class="checks">' + areas + '</div>' +
       (w.areas.indexOf('other') >= 0 ? '<label class="sub-field" for="f-area-other">' + T('f_area_other', null, true) + '</label><input id="f-area-other" data-act="info" name="area_other" type="text" maxlength="300" value="' + esc(w.area_other) + '">' : '') + '</fieldset>' +
@@ -638,101 +473,55 @@
       '<div class="field"><label for="f-years">' + T('f_years', null, true) + '</label><select id="f-years" data-act="info-select" name="years"><option value="">' + esc(P('f_choose')) + '</option>' +
       YEARS.map(function (y) { return opt('years_', y, w.years); }).join('') + '</select></div></form>' +
       '<p class="privacy-line">' + T('privacy_short') + ' <button type="button" class="link-btn" data-act="open-privacy">' + T('details', null, true) + '</button></p></div>';
-    if (ui.allocFailed) h += '<div class="alert alert-warn" role="alert" id="order-error">' + T('allocation_failed') +
-      '<p><button type="button" class="link-btn" data-act="use-local">' + T('use_local', null, true) + '</button></p></div>';
     return h + navBar(ok ? T('info_ready') : T('info_missing'), ok);
   }
 
-  // All ten ranking pages use the same card controls and the same ordering panel.
-  function rankCard(ctx, id) {
-    var top = ctx === 'top', probe = !!PR[id], e = ent(id), r = rc(ctx);
-    var rank = r.ranking.indexOf(id) + 1, un = r.unable.indexOf(id) >= 0;
-    var key = (top ? 'g:' : probe ? 'p:' : 'i:') + id;
-    var title = cText(entZh(id), entEn(id), 'nm', key);
-    var state = rank ? P('rank_n', { n: rank }) : un ? P('unable') : P('not_ranked');
-    var note = '', more = '';
-    if (top) {
-      note = '<span class="gnote">' + cText(e.survey_note_zh, e.survey_note_en, 'nt') + '</span>';
-      more = '<button type="button" class="link-btn" ' + attrsFor('show-group', null, id) + '>' +
-        (UNITS[id].level === 'probe' ? T('three_questions', null, true) : T('sub_items', { n: e.item_ids.length }, true)) + '</button>';
-    } else if (!probe) {
-      note = '<span class="item-q" id="question-' + id + '">' + cText(e.question_zh, e.question_en, 'q', key) + '</span>';
-      more = '<button type="button" class="link-btn" ' + attrsFor('show-item', null, id) + '>' + T('defs_label', null, true) + '</button>';
-    }
-    return '<div class="gcard' + (rank ? ' ranked' : '') + (un ? ' unable' : '') + '" role="listitem" ' +
-      (top ? 'data-testid="gcard" data-gid="' : 'data-testid="icard" data-iid="') + id + '">' +
+  function itemCard(ctx, id, level) {
+    var r = rc(ctx), rank = r.ranking.indexOf(id) + 1, un = r.unable.indexOf(id) >= 0, e = ent(id);
+    var body = level === 'probe'
+      ? '<div class="item-text"><p class="item-q probe-q">' + cText(e.question_zh, e.question_en, 'q', 'p:' + id) + '</p>' + enToggle('p:' + id) + '</div>'
+      : itemDetailHTML(e, 'step');
+    var stateTxt = rank ? P('rank_n', { n: rank }) : un ? P('unable') : P('not_ranked');
+    return '<div class="icard' + (rank ? ' ranked' : '') + (un ? ' unable' : '') + '" role="listitem" data-testid="icard" data-iid="' + id + '">' +
       '<span class="card-handle" data-drag="' + id + '" data-ctx="' + ctx + '" title="' + esc(P('drag_card')) + '" aria-hidden="true">⠿</span>' +
-      '<button type="button" class="gcard-main" ' + attrsFor('toggle-rank', ctx, id) + ' aria-pressed="' + !!rank +
-      '" aria-label="' + esc(P('rank_card_label', { name: nm(id), state: state })) + '"' +
-      (!top && !probe ? ' aria-describedby="question-' + id + '"' : '') + '>' +
-      '<span class="badge' + (rank ? '' : ' empty') + '" aria-hidden="true">' + (rank || '+') + '</span>' +
-      '<span class="gname item-name">' + title + '</span>' + note + '</button>' +
-      '<div class="gcard-foot">' + more + enToggle(key) +
-      '<button type="button" class="chip' + (un ? ' on' : '') + '" ' + attrsFor('toggle-unable', ctx, id) + ' aria-pressed="' + un + '">' +
-      T('unable', null, true) + '</button></div></div>';
-  }
-  function rankLayout(ctx) {
-    var ids = rc(ctx).ids;
-    var cards = ids.map(function (id) { return rankCard(ctx, id); }).join('');
-    return '<div class="rank-layout"><div class="grid9' + (ids.length === 2 ? ' grid-pair' : '') +
-      '" role="list" data-testid="grid9">' + cards + '</div>' + orderPanel(ctx) + '</div>';
-  }
-  function pairView(gid, p) {
-    var cols = remaining(p).map(function (part) { return part[0]; });
-    // Alternate which triple is on the left, independent of the choice made.
-    if ((p.picks.length + S.design.slot) % 2 === 0) cols.reverse();
-    return '<div class="grid9 grid-pair compare-grid" data-testid="pair">' + cols.map(function (id) {
-      var e = IT[id], key = 'i:' + id;
-      return '<div class="gcard" data-iid="' + id + '"><button type="button" class="gcard-main" ' +
-        attrsFor('prefer', gid, id) + '><span class="gname item-name">' + cText(e.name_zh, e.name_en, 'nm', key) +
-        '</span><span class="item-q">' + cText(e.question_zh, e.question_en, 'q', key) +
-        '</span><span class="pick-cta">' + T('prefer_this', null, true) + '</span></button>' +
-        '<div class="gcard-foot"><button type="button" class="link-btn" ' + attrsFor('show-item', null, id) +
-        '>' + T('defs_label', null, true) + '</button>' + enToggle(key) + '</div></div>';
-    }).join('') + '</div>';
-  }
-  function splitLayout(gid, p) {
-    var phase = p.phase, title = ['first_three','second_three','choose_more','check_six'][phase];
-    var html = '<section class="split-stage" data-phase="' + phase + '">' +
-      '<div class="split-steps" aria-hidden="true">' + ['part_one','part_two','part_pair','part_check'].map(function (k,i) {
-        return '<span class="' + (i === phase ? 'current' : i < phase ? 'past' : '') + '">' + T(k) + '</span>';
-      }).join('') + '</div><h3 id="split-title" tabindex="-1">' + T(title) + '</h3>';
-    if (phase < 2) {
-      html += '<p class="how muted small">' + T('triple_hint') + '</p>' + rankLayout(gid);
-    } else if (phase === 2) {
-      html += '<p class="how muted small">' + T('pair_hint', { n:p.picks.length + 1 }) + '</p>' + pairView(gid,p);
-    } else {
-      html += '<p class="how muted small">' + T('check_hint') + '</p><div class="check-ranking">' + orderPanel(gid) + '</div>';
-      if (!p.edited && p.picks.length) html += '<button class="link-btn" type="button" data-act="undo-pick">' + T('undo_pick', null, true) + '</button>';
-      var key = 'cards:' + gid;
-      if (!rankDone(gid)) ui.openDetails[key] = true;
-      html += det(key, T('all_six', null, true), '<div class="grid9" role="list" data-testid="grid9">' +
-        rc(gid).ids.map(function (id) { return rankCard(gid,id); }).join('') + '</div>', 'full-cards');
-    }
-    return html + '</section>';
+      '<button type="button" class="icard-rank" ' + attrsFor('toggle-rank', ctx, id) + ' aria-pressed="' + (rank > 0) + '" aria-label="' + esc(P('rank_card_label', { name: nm(id), state: stateTxt })) + '">' +
+      '<span class="badge' + (rank ? '' : ' empty') + '" aria-hidden="true">' + (rank || '+') + '</span></button>' +
+      '<div class="icard-body" data-act="card-rank" data-ctx="' + ctx + '" data-id="' + id + '">' + body + '</div>' +
+      '<div class="icard-foot"><button type="button" class="chip' + (un ? ' on' : '') + '" ' + attrsFor('toggle-unable', ctx, id) + ' aria-pressed="' + un + '">' + T('unable', null, true) + '</button></div></div>';
   }
   function viewGroup(gid) {
-    var g = G[gid], u = UNITS[gid], idx = S.step, p = S.groups[gid].split;
-    var probe = u.level === 'probe';
-    var intro = probe
-      ? '<div class="probe-context"><p class="instr">' + T(gid === 'G08' ? 'focus_known' : 'focus_variant') + '</p>' +
-        '<p>' + T('rank_questions') + '</p><button type="button" class="link-btn" ' + attrsFor('show-item', null, u.parent_id) + '>' + T('defs_label', null, true) + '</button></div>'
-      : '<p class="reminder">' + T('reminder', null, true) + '</p><p class="instr">' + T('group_intro', { n: u.ids.length }) + '</p>';
+    var g = G[gid], u = UNITS[gid], idx = GROUP_IDS.indexOf(gid) + 1;
+    var ctxBox = u.level === 'probe' ? '<div class="probe-context"><div class="pc-label">' + T('probe_context') + '</div>' + itemDetailHTML(IT[u.parent_id], 'step') + '</div>' : '';
+    var cards = S.groups[gid].display_order.map(function (id) { return itemCard(gid, id, u.level); }).join('');
     var sugg = S.suggestions.filter(function (s) { return s.context === 'group' && s.group_id === gid; });
     var st = rankStatus(gid);
-    if (p && p.phase === 2) st = [T('compare_status'), false];
     return '<div class="step step-group" data-testid="step-group" data-gid="' + gid + '">' +
       '<div class="step-head"><div class="kicker">' + T('category_k', { i: idx }, true) + '</div><h2 class="group-title">' + cText(g.name_zh, g.name_en, 'nm', 'g:' + gid) + '</h2>' +
-      (probe ? '' : '<p class="gnote">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</p>') + enToggle('g:' + gid) + '</div>' +
-      errorBox() + (p ? splitLayout(gid, p) : intro + '<p class="how muted small">' + T('how_to') + '</p>' + rankLayout(gid)) +
+      '<p class="gnote">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</p>' + enToggle('g:' + gid) + '</div>' +
+      '<p class="reminder">' + T('reminder', null, true) + '</p>' + errorBox() +
+      '<p class="instr">' + (u.level === 'probe' ? T('probe_intro') : T('group_intro', { n: u.ids.length })) + '</p>' +
+      '<p class="how muted small">' + T('how_to') + '</p>' + ctxBox +
+      '<div class="rank-layout"><div class="ilist" role="list">' + cards + '</div>' + orderPanel(gid) + '</div>' +
       '<div class="block-sugg"><button type="button" class="btn small" ' + attrsFor('add-sugg', gid, null) + ' data-testid="suggest-group">＋ ' + T('suggest_group', null, true) + '</button>' +
       (sugg.length ? suggestionList(sugg, true) : '') + '</div></div>' + navBar(st[0], st[1]);
   }
   function viewTop() {
+    var t = S.top;
+    var cards = t.display_order.map(function (gid) {
+      var g = G[gid], rank = t.ranking.indexOf(gid) + 1, un = t.unable.indexOf(gid) >= 0;
+      var stateTxt = rank ? P('rank_n', { n: rank }) : un ? P('unable') : P('not_ranked');
+      return '<div class="gcard' + (rank ? ' ranked' : '') + (un ? ' unable' : '') + '" role="listitem" data-testid="gcard" data-gid="' + gid + '">' +
+        '<span class="card-handle" data-drag="' + gid + '" data-ctx="top" title="' + esc(P('drag_card')) + '" aria-hidden="true">⠿</span>' +
+        '<button type="button" class="gcard-main" ' + attrsFor('toggle-rank', 'top', gid) + ' aria-pressed="' + (rank > 0) + '" aria-label="' + esc(P('rank_card_label', { name: nm(gid), state: stateTxt })) + '">' +
+        '<span class="badge' + (rank ? '' : ' empty') + '" aria-hidden="true">' + (rank || '') + '</span>' +
+        '<span class="gname">' + cText(g.name_zh, g.name_en, 'nm', 'g:' + gid) + '</span><span class="gnote">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</span></button>' +
+        '<div class="gcard-foot"><button type="button" class="link-btn" ' + attrsFor('show-group', null, gid) + '>' + T('sub_items', { n: g.item_ids.length }, true) + '</button>' + enToggle('g:' + gid) +
+        '<button type="button" class="chip' + (un ? ' on' : '') + '" ' + attrsFor('toggle-unable', 'top', gid) + ' aria-pressed="' + un + '">' + T('unable', null, true) + '</button></div></div>';
+    }).join('');
     var st = rankStatus('top');
     return '<div class="step step-top" data-testid="step-top"><p class="reminder">' + T('reminder', null, true) + '</p>' +
       '<p class="instr">' + T('top_intro') + '</p><p class="how muted small">' + T('how_to') + '</p>' + errorBox() +
-      rankLayout('top') + '</div>' + navBar(st[0], st[1]);
+      '<div class="rank-layout"><div class="grid9" role="list" data-testid="grid9">' + cards + '</div>' + orderPanel('top') + '</div></div>' + navBar(st[0], st[1]);
   }
   function relText(s) { return s.position_relation && s.position_target ? T('rel_text_' + s.position_relation, { t: nm(s.position_target) }, true) : ''; }
   function suggestionList(list, editable) {
@@ -754,8 +543,8 @@
   }
   function submitButton() {
     var ready = firstIncomplete() === STEPS.length - 1;
-    return '<button type="button" class="btn primary" data-act="submit" data-testid="submit"' + (ui.submitting || !ready ? ' disabled' : '') + '>' +
-      T(LOCAL_ONLY ? 'submit_offline' : 'submit_server', null, true) + '</button>';
+    return '<button type="button" class="btn primary" data-act="submit" data-testid="submit"' + (ui.submitting || !ready || ui.mode === 'checking' ? ' disabled' : '') + '>' +
+      (ui.submitting ? T('submitting', null, true) : (ui.mode === 'server' || DEPLOYED) ? T('submit_server', null, true) : T('submit_offline', null, true)) + '</button>';
   }
   function editBtn(stepIndex) { return '<button type="button" class="link-btn" ' + attrsFor('goto', null, String(stepIndex)) + '>' + T('edit', null, true) + '</button>'; }
   function rankedList(r) {
@@ -771,18 +560,18 @@
     }
     var areaTxt = w.areas.map(function (a) { return P('area_' + a); }).join('；') + (w.area_other ? '（' + w.area_other + '）' : '');
     h += '<section class="review-sec"><div class="rs-head"><h3>' + T('r_info') + '</h3>' + editBtn(0) + '</div><dl class="info-dl">' +
-      '<dt>' + T('nickname_display', null, true) + '</dt><dd data-testid="review-name">' + (w.name.trim() ? esc(w.name.trim()) : T('unspecified', null, true)) + '</dd>' +
+      '<dt>' + T('f_name', null, true) + '</dt><dd data-testid="review-name">' + esc(w.name) + '</dd>' +
       (w.affiliation ? '<dt>' + T('f_aff', null, true) + '</dt><dd>' + esc(w.affiliation) + '</dd>' : '') +
       '<dt>' + T('f_areas', null, true) + '</dt><dd>' + esc(areaTxt) + '</dd>' +
       '<dt>' + T('f_stage', null, true) + '</dt><dd>' + (w.stage ? esc(P('stage_' + w.stage)) + (w.stage_other ? '（' + esc(w.stage_other) + '）' : '') : '—') + '</dd>' +
       (w.years ? '<dt>' + T('f_years', null, true) + '</dt><dd>' + esc(P('years_' + w.years)) + '</dd>' : '') + '</dl></section>';
-    h += '<section class="review-sec"><h3>' + T('r_groups') + '</h3><div class="review-groups">' + S.group_order.map(function (gid, k) {
+    h += '<section class="review-sec"><h3>' + T('r_groups') + '</h3><div class="review-groups">' + GROUP_IDS.map(function (gid, k) {
       return '<div class="rg"><div class="rs-head"><h4>' + (k + 1) + '. ' + cText(G[gid].name_zh, G[gid].name_en, 'nm') + '</h4>' + editBtn(k + 1) + '</div>' + rankedList(rc(gid)) + '</div>';
     }).join('') + '</div></section>';
     h += '<section class="review-sec"><div class="rs-head"><h3>' + T('r_top') + '</h3>' + editBtn(STEPS.indexOf('top')) + '</div><div data-testid="review-top">' + rankedList(rc('top')) + '</div></section>';
     h += '<section class="review-sec"><div class="rs-head"><h3>' + T('r_sugg') + '</h3>' + editBtn(STEPS.indexOf('missing')) + '</div>' + suggestionList(S.suggestions, false) + '</section>';
     var server = ui.mode === 'server';
-    h += '<div class="alert ' + (server ? 'alert-info' : 'alert-warn') + '" data-testid="dest">' + T(LOCAL_ONLY ? 'dest_offline' : 'dest_server') + '</div>' +
+    h += '<div class="alert ' + (server ? 'alert-info' : 'alert-warn') + '" data-testid="dest">' + (server ? T('dest_server') : DEPLOYED ? T('dest_unreachable') : T('dest_offline')) + '</div>' +
       '<p><button type="button" class="link-btn" data-act="download-draft">' + T('download_json', null, true) + '</button></p>';
     return '<div class="step step-review" data-testid="step-review"><h2>' + T('review_title') + '</h2><p>' + T('review_text') + '</p>' + errorBox() + h + '</div>' + navBar('', true);
   }
@@ -790,23 +579,17 @@
     var d = ui.done, code = (d.response_id || '').slice(0, 8).toUpperCase(), h;
     if (d.mode === 'server') {
       h = '<div class="done done-server" data-testid="done-server"><h2>' + T('done_server_title') + '</h2><p>' + T('done_server_text', { code: code }) + '</p>' +
-        (d.duplicate ? '<p class="muted">' + T('done_dup_text') + '</p>' : '') + '</div>';
+        (d.duplicate ? '<p class="muted">' + T('done_dup_text') + '</p>' : '') + (d.resent ? '<p class="muted" data-testid="resent-note">' + T('done_resent_text') + '</p>' : '') + '</div>';
+    } else if (d.pending) {
+      h = '<div class="done done-pending alert-warn" data-testid="done-pending"><h2>' + T('done_pending_title') + '</h2><p>' + T('done_pending_text') + '</p>' +
+        (ui.resendFailed && !ui.resending ? '<p class="muted" role="status">' + T('resend_failed') + '</p>' : '') +
+        '<p><button type="button" class="btn primary" data-act="resend" data-testid="resend"' + (ui.resending ? ' disabled' : '') + '>' +
+        (ui.resending ? T('resending', null, true) : T('resend_now', null, true)) + '</button> ' +
+        '<button type="button" class="link-btn" data-act="download-local">' + T('download_json', null, true) + '</button></p></div>';
     } else {
-      var title = ui.submitting ? 'submitting' : !pending ? 'missing_copy' :
-        !ui.storageOK ? 'volatile_title' : d.mode === 'offline' ? 'done_offline_title' : 'pending_title';
-      h = '<div class="done done-offline alert-warn" data-testid="done-offline"><h2 role="status">' + T(title) + '</h2>' + errorBox();
-      if (pending) {
-        if (!ui.storageOK) h += '<p>' + T('storage_unavailable') + '</p>';
-        if (!ui.submitting) {
-          h += '<p>' + T(LOCAL_ONLY ? 'dest_offline' : d.mode === 'offline' ? 'resend_text' : 'pending_text') + '</p>';
-          if (!LOCAL_ONLY) h += '<p><button type="button" class="btn primary" data-act="retry-submit">' + T('resend', null, true) + '</button></p>';
-        }
-        h += '<p><button type="button" class="btn" data-act="download-local">' + T('download_json', null, true) + '</button></p>' +
-          '<details class="field"><summary>' + T('copy_manually', null, true) + '</summary><p>' + T('copy_warning') + '</p>' +
-          '<textarea readonly rows="5" aria-label="JSON">' + esc(JSON.stringify(pending)) + '</textarea></details>';
-      }
-      h += '</div>';
-      if (pending) return '<div class="step">' + h + '</div>';
+      var where = location.protocol === 'file:' ? 'file://' + decodeURIComponent(location.pathname) : location.origin;
+      h = '<div class="done done-offline alert-warn" data-testid="done-offline"><h2>' + T('done_offline_title') + '</h2><p>' + T('done_offline_text', { where: where }) + '</p>' +
+        '<p><button type="button" class="btn primary" data-act="download-local">' + T('download_json', null, true) + '</button></p></div>';
     }
     return '<div class="step">' + h + '<p class="new-resp"><button type="button" class="link-btn" data-act="new-response">' + T('new_response', null, true) + '</button></p></div>';
   }
@@ -847,8 +630,6 @@
     var h = '';
     if (m.type === 'privacy') {
       h = modalShell(T('privacy_title', null, true), '<ul class="plain">' + ['privacy_1', 'privacy_2', 'privacy_3', 'privacy_4'].map(function (k) { return '<li>' + T(k) + '</li>'; }).join('') + '</ul>', closeBtn);
-    } else if (m.type === 'item') {
-      h = modalShell(T('defs_label', null, true), itemDetailHTML(IT[m.id], 'single'), closeBtn);
     } else if (m.type === 'group') {
       var g = G[m.id];
       h = modalShell(T('group_modal_title', { g: nm(m.id) }, true), '<p class="gnote-modal">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</p>' +
@@ -943,7 +724,7 @@
   /** Refresh only the status text and Next button (used while typing, so inputs keep focus). */
   function refreshNav() {
     var ok = stepComplete(S.step), btn = document.querySelector('[data-testid=next]'), st = document.querySelector('[data-testid=ab-status]');
-    if (btn) btn.disabled = !ok || ui.allocating;
+    if (btn) btn.disabled = !ok;
     if (st && STEPS[S.step] === 'info') { st.innerHTML = ok ? T('info_ready') : T('info_missing'); st.classList.toggle('ok', ok); }
     renderProgress();
   }
@@ -953,35 +734,22 @@
     var ctx = el.getAttribute('data-ctx'), id = el.getAttribute('data-id'), msg;
     switch (act) {
       case 'toggle-rank': commit(function () { msg = toggleRank(ctx, id); }); live(msg); break;
+      case 'card-rank':
+        if (ev.target.closest('details, summary, button, a, input, select, textarea')) return;
+        if (window.getSelection && String(window.getSelection()).length) return;
+        commit(function () { msg = toggleRank(ctx, id); }); live(msg); break;
       case 'toggle-unable': commit(function () { msg = toggleUnable(ctx, id); }); live(msg); break;
       case 'move-up': commit(function () { msg = moveRank(ctx, id, -1); }); if (msg) live(msg); break;
       case 'move-down': commit(function () { msg = moveRank(ctx, id, 1); }); if (msg) live(msg); break;
       case 'remove': commit(function () { msg = removeRank(ctx, id); }); live(msg); break;
       case 'toggle-en': ui.showEn[id] = !ui.showEn[id]; render(); if (ui.modal) { renderModal(); restoreFocus(['toggle-en', '', id]); } break;
-      case 'show-item': ui.openDetails['single:defs:' + id] = true; openModal({ type: 'item', id: id }, el); break;
       case 'show-group': openModal({ type: 'group', id: id }, el); break;
       case 'open-ref': openModal({ type: 'ref' }, el); break;
       case 'open-privacy': openModal({ type: 'privacy' }, el); break;
       case 'close-modal': case 'modal-backdrop': closeModal(); break;
       case 'goto': goStep(parseInt(id, 10)); break;
-      case 'next': {
-        if (!canAdvance()) break;
-        var split = currentSplit();
-        if (S.step === 0) startOrder();
-        else if (split && split.phase < 2) splitNext(split, STEPS[S.step].slice(2));
-        else goStep(S.step + 1);
-        break;
-      }
-      case 'prev': case 'undo-pick': {
-        var part = currentSplit();
-        if (part && (part.phase === 1 || part.phase === 2 || act === 'undo-pick')) splitBack(part, STEPS[S.step].slice(2));
-        else goStep(S.step - 1);
-        break;
-      }
-      case 'prefer': pickWinner(ctx, id); break;
-      case 'use-local':
-        if (!S.design && ui.allocFailed && stepComplete(0)) { ui.allocFailed = false; useLocalOrder(); goStep(1); }
-        break;
+      case 'next': if (stepComplete(S.step)) goStep(S.step + 1); break;
+      case 'prev': goStep(S.step - 1); break;
       case 'add-sugg': {
         var isG = ctx && ctx !== 'final';
         openModal({ type: 'sugg', id: null, draft: { context: isG ? 'group' : 'final', group_id: isG ? ctx : null, name: '', detail: '', group_choice: isG ? ctx : '', new_group_name: '', position_relation: '', position_target: '' } }, el);
@@ -991,12 +759,12 @@
       case 'del-sugg': if (window.confirm(P('confirm_delete'))) commit(function () { S.suggestions = S.suggestions.filter(function (x) { return x.id !== id; }); }); break;
       case 'save-sugg': saveSugg(); break;
       case 'submit': submit(); break;
+      case 'retry-connect': ui.mode = 'checking'; render(); checkHealth().then(function () { if (S && !ui.done) { S.mode = ui.mode; save(); } render(); }); break;
+      case 'resend': ui.resendFailed = false; resendPending(true); break;
       case 'download-draft': downloadJSON(buildResponse(false)); break;
-      case 'download-local': if (pending) downloadJSON(pending); break;
-      case 'retry-submit': retryCount = 0; sendPending(); break;
-      case 'retry-connect': probe(); break;
+      case 'download-local': { var raw = lsGet(KEY_LOCAL + ui.done.response_id); if (raw) downloadJSON(JSON.parse(raw)); break; }
       case 'start-over': if (window.confirm(P('confirm_start_over'))) { lsDel(KEY_DRAFT); S = newState(); ui.restored = false; save(); render(); focusMain(); } break;
-      case 'new-response': if (!pending && window.confirm(P('confirm_new'))) { lsDel(KEY_DONE); ui.done = null; ui.error = ''; retryCount = 0; S = newState(); ui.restored = false; save(); render(); focusMain(); probe(); } break;
+      case 'new-response': if (window.confirm(P('confirm_new'))) { lsDel(KEY_DONE); ui.done = null; S = newState(); ui.restored = false; save(); render(); focusMain(); } break;
       default: break;
     }
   }
@@ -1012,7 +780,7 @@
   });
   document.addEventListener('input', function (ev) {
     var el = ev.target, act = el.getAttribute && el.getAttribute('data-act');
-    if (act === 'info' && S) { S.respondent[el.name === 'nickname' ? 'name' : el.name] = el.value; save(); refreshNav(); }
+    if (act === 'info' && S) { S.respondent[el.name] = el.value; save(); refreshNav(); }
   });
   document.addEventListener('change', function (ev) {
     var el = ev.target, act = el.getAttribute && el.getAttribute('data-act');
@@ -1074,8 +842,8 @@
     var h = t.closest('[data-drag]');
     if (h) return { el: h, id: h.getAttribute('data-drag'), ctx: h.getAttribute('data-ctx'), handle: true };
     if (ev.pointerType !== 'mouse') return null;
-    if (t.closest('.row-btns, details, summary, .gcard-foot, a, input, select, textarea, .en-toggle')) return null;
-    var s = t.closest('.gcard-main[data-act=toggle-rank], .order-row');
+    if (t.closest('.row-btns, details, summary, .gcard-foot, .icard-foot, a, input, select, textarea, .en-toggle')) return null;
+    var s = t.closest('.gcard-main, .icard-rank, .icard-body, .order-row');
     if (!s || !s.getAttribute('data-id')) return null;
     return { el: s, id: s.getAttribute('data-id'), ctx: s.getAttribute('data-ctx'), handle: false };
   }
@@ -1097,7 +865,7 @@
     } else {
       if (d.ph.parentNode) d.ph.parentNode.removeChild(d.ph);
       var over = document.elementFromPoint(x, y);
-      over = over && over.closest && over.closest('.grid9');
+      over = over && over.closest && over.closest('.grid9, .ilist');
       if (d.fromRanked && over) d.target = { type: 'remove' };
     }
     d.ghost.classList.toggle('remove', !!(d.target && d.target.type === 'remove'));
@@ -1115,7 +883,7 @@
     d.ph = document.createElement('li'); d.ph.className = 'order-placeholder'; d.ph.setAttribute('aria-hidden', 'true');
     var row = document.querySelector('.order-row[data-ctx="' + d.ctx + '"][data-id="' + d.id + '"]'); if (row) row.classList.add('drag-src');
     var card = document.querySelector('[data-act="toggle-rank"][data-ctx="' + d.ctx + '"][data-id="' + d.id + '"]');
-    if (card) (card.closest('.gcard') || card).classList.add('drag-src');
+    if (card) (card.closest('.gcard, .icard') || card).classList.add('drag-src');
     (function scrollLoop() {
       if (!drag || !drag.started) return;
       var m = 70, v = 0;
@@ -1178,43 +946,26 @@
       return d;
     } catch (e) { return null; }
   }
-  function probe() {
-    ui.mode = 'checking';
-    renderStatus();
-    ui.healthPromise = checkHealth().then(function () {
-      if (S && !ui.done) { S.mode = ui.mode; save(); renderStatus(); }
-    });
-  }
   function init() {
+    if (!BANK || !I) { $main.textContent = 'Survey data failed to load.'; return; }
     var doneRaw = lsGet(KEY_DONE);
     if (doneRaw) { try { ui.done = JSON.parse(doneRaw); } catch (e) { ui.done = null; } }
     if (ui.done) {
-      S = { lang: ui.done.lang || 'bi' };
-      if (ui.done.mode !== 'server') pending = readLocal(ui.done.response_id);
-      if (ui.done.mode === 'offline' && ui.done.pending === true) ui.done.mode = 'pending';
-      render(); resumePending(); return;
+      S = { lang: ui.done.lang || 'bi' }; render();
+      if (ui.done.mode === 'offline' && ui.done.pending && DEPLOYED) { ui.healthPromise = Promise.resolve(); startResendLoop(); }
+      return;
     }
     var d = loadDraft();
-    if (d) {
-      S = d;
-      // Keep the order and ranking method of any v2 response already in progress.
-      if (!S.group_order) {
-        S.group_order = GROUP_IDS.slice();
-        if (S.max_step > 0 || S.step > 0) S.design = {name:'legacy',source:'legacy'};
-      }
-      delete S.guide;
-      useSteps(S.group_order);
-      ui.restored = S.step > 0 || !!d.respondent.name || !!d.respondent.areas.length || !!d.respondent.stage;
-      if (S.step > firstIncomplete()) S.step = firstIncomplete();
-    } else S = newState();
+    if (d) { S = d; ui.restored = d.step > 0 || !!d.respondent.name; if (S.step > firstIncomplete()) S.step = firstIncomplete(); }
+    else S = newState();
     save();
-    probe();
+    ui.healthPromise = checkHealth().then(function () { if (S && !ui.done) { S.mode = ui.mode; save(); } render(); });
     render();
   }
   window.__survey = {
     state: function () { return JSON.parse(JSON.stringify(S)); },
     ui: function () { return { mode: ui.mode, done: ui.done, error: ui.error }; },
-    get steps() { return STEPS.slice(); },
+    steps: STEPS.slice(),
     buildResponse: function () { return buildResponse(false); }
   };
   init();
