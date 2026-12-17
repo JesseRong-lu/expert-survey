@@ -6,6 +6,8 @@
 
   var BANK = window.SURVEY_BANK;
   var I = window.I18N;
+  // Never guess a destination if a network error dropped one of the deployment files.
+  if (!BANK || !I || !window.SURVEY_CONFIG) return;
   var SCHEMA = 'expert-rubric-survey/response-v2';
   var G = {}, IT = {}, PR = {};
   BANK.groups.forEach(function (g) { G[g.id] = g; });
@@ -27,11 +29,13 @@
   var KEY_DONE = 'ers2:submitted:' + BANK.version;
   var KEY_LOCAL = 'ers2:local-response:';
   var params = new URLSearchParams(location.search);
-  var CFG = window.SURVEY_CONFIG || {};
-  // One or more collection endpoints (tried in order). '' = the server that serves this page.
-  var ENDPOINTS = (CFG.endpoints && CFG.endpoints.length ? CFG.endpoints : [CFG.endpoint || '']).map(function (e) { return e ? e.replace(/\/?$/, '/') : ''; });
-  var API_BASE = ENDPOINTS[0];
-  function apiURL(p) { return API_BASE + p; }
+  var CFG = window.SURVEY_CONFIG;
+  // Only deployment configuration can supply collectors. Never take a URL from a survey link.
+  var ENDPOINTS = (CFG.endpoints && CFG.endpoints.length ? CFG.endpoints : [CFG.endpoint || ''])
+    .map(function (e) { return e ? e.replace(/\/?$/, '/') : ''; })
+    .filter(function (e, i, all) { return all.indexOf(e) === i && (e || location.protocol !== 'file:'); });
+  var LOCAL_ONLY = params.get('offline') === '1' || !ENDPOINTS.length;
+  var preferred, pending, retryTimer, retryCount = 0, lastTry = 0;
 
   var $main = document.getElementById('main');
   var $top = document.getElementById('topbar');
@@ -216,23 +220,43 @@
   function focusMain() { try { $main.focus({ preventScroll: true }); } catch (e) { $main.focus(); } window.scrollTo(0, 0); }
 
   // ------------------------------------------------------------------ server / submit
-  function healthOf(base) {
-    var ctl = new AbortController();
-    var t = setTimeout(function () { ctl.abort(); }, 5000);
-    return fetch(base + 'api/health', { cache: 'no-store', signal: ctl.signal })
-      .then(function (r) { clearTimeout(t); return r.json().then(function (j) { return r.ok && j.mode === 'server' && j.bank_version === BANK.version; }); })
-      .catch(function () { return false; });
-  }
-  function checkHealth() {
-    if ((location.protocol === 'file:' && !ENDPOINTS[0]) || params.get('offline') === '1') { ui.mode = 'offline'; return Promise.resolve(); }
-    var i = 0;
-    function tryNext() {
-      if (i >= ENDPOINTS.length) { ui.mode = 'offline'; return Promise.resolve(); }
-      var base = ENDPOINTS[i++];
-      if (!base && location.protocol === 'file:') return tryNext();
-      return healthOf(base).then(function (ok) { if (ok) { API_BASE = base; ui.mode = 'server'; return null; } return tryNext(); });
+  // The deadline covers the JSON body too. Older WebViews may lack AbortController.
+  function requestJSON(url, body, timeout) {
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var opts = { cache: 'no-store', credentials: 'omit', redirect: 'error' };
+    if (ctl) opts.signal = ctl.signal;
+    if (body) {
+      opts.method = 'POST';
+      opts.body = body;
+      // The relay reads JSON from the body. Safelisted MIME avoids a second cross-origin round trip.
+      opts.headers = { 'Content-Type': 'text/plain;charset=UTF-8' };
     }
-    return tryNext();
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () { resolve(null); if (ctl) ctl.abort(); }, timeout);
+      function finish(result) { clearTimeout(timer); resolve(result); }
+      Promise.resolve().then(function () { return fetch(url, opts); }).then(function (r) {
+        return r.json().then(function (data) { return { status: r.status, data: data || {} }; });
+      }).then(finish, function () { finish(null); });
+    });
+  }
+  // A probe is a hint, never a prerequisite for submitting.
+  function checkHealth() {
+    if (LOCAL_ONLY) { ui.mode = 'offline'; return Promise.resolve(); }
+    return new Promise(function (resolve) {
+      var left = ENDPOINTS.length, finished = false;
+      ENDPOINTS.forEach(function (base) {
+        requestJSON(base + 'api/health', null, 4500).then(function (r) {
+          if (finished) return;
+          if (r && r.status === 200 && r.data.mode === 'server' && r.data.bank_version === BANK.version) {
+            preferred = base;
+            ui.mode = 'server';
+          } else if (--left) return;
+          else ui.mode = 'offline';
+          finished = true;
+          resolve();
+        });
+      });
+    });
   }
   function buildResponse(final) {
     var groups = {};
@@ -265,41 +289,85 @@
     document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   }
-  function markDone(info) { lsSet(KEY_DONE, JSON.stringify(info)); lsDel(KEY_DRAFT); ui.done = info; ui.submitting = false; render(); focusMain(); }
-  function submit(retried) {
-    if (ui.submitting || firstIncomplete() < STEPS.length - 1) return;
-    var resp = buildResponse(true);
-    ui.submitting = true; ui.error = ''; render();
-    if (ui.mode === 'server') {
-      postResponse(resp, retried);
-      return;
+  function readLocal(id) {
+    try {
+      var resp = JSON.parse(lsGet(KEY_LOCAL + id));
+      return resp && resp.response_id === id && resp.schema === SCHEMA &&
+        resp.bank_version === BANK.version && resp.draft_copy === false && resp.submitted_at ? resp : null;
+    } catch (e) { return null; }
+  }
+  function submit() {
+    if (ui.submitting || ui.done || firstIncomplete() < STEPS.length - 1) return;
+    pending = buildResponse(true);
+    pending.mode = LOCAL_ONLY ? 'offline' : 'server';
+    ui.done = { mode: LOCAL_ONLY ? 'offline' : 'pending', response_id: pending.response_id, saved_at: nowISO(), lang: S.lang };
+    // Keep the draft if either write fails. The live copy is still available for retry/export.
+    if (lsSet(KEY_LOCAL + pending.response_id, JSON.stringify(pending)) && lsSet(KEY_DONE, JSON.stringify(ui.done))) {
+      lsDel(KEY_DRAFT);
     }
-    lsSet(KEY_LOCAL + resp.response_id, JSON.stringify(resp));
-    downloadJSON(resp);
-    markDone({ mode: 'offline', response_id: resp.response_id, saved_at: nowISO(), lang: S.lang });
+    if (LOCAL_ONLY) { render(); focusMain(); downloadJSON(pending); }
+    else sendPending();
   }
-  function postResponse(resp, retried) {
-      fetch(apiURL('api/submit'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(resp) })
-        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return [r, j]; }); })
-        .then(function (rj) {
-          var r = rj[0], j = rj[1];
-          if (r.ok || (r.status === 409 && j.error === 'duplicate')) {
-            markDone({ mode: 'server', response_id: resp.response_id, received_at: j.received_at, duplicate: r.status === 409, lang: S.lang });
-            return;
+  function sendPending() {
+    if (LOCAL_ONLY || ui.submitting || !pending || !ui.done || ui.done.response_id !== pending.response_id) return;
+    clearTimeout(retryTimer);
+    // Old "save locally" actions never authorize automatic transfer. Only the retry button opts in.
+    if (ui.done.mode === 'offline') {
+      ui.done.mode = 'pending';
+      if (readLocal(pending.response_id)) lsSet(KEY_DONE, JSON.stringify(ui.done));
+    }
+    ui.submitting = true; ui.error = ''; lastTry = Date.now(); render(); focusMain();
+    var id = pending.response_id, body = JSON.stringify(pending);
+    var bases = ENDPOINTS.slice();
+    if (preferred !== undefined) bases = [preferred].concat(bases.filter(function (b) { return b !== preferred; }));
+
+    function fail(reason) {
+      ui.submitting = false;
+      ui.error = reason || '';
+      render(); live(reason || P('pending_title'));
+      if (!reason && retryCount < 2) {
+        retryTimer = setTimeout(resumePending, [15000, 60000][retryCount++]);
+      }
+    }
+    function attempt() {
+      if (!bases.length) { fail(); return; }
+      var base = bases.shift();
+      requestJSON(base + 'api/submit', body, 12000).then(function (r) {
+        var j = r && r.data;
+        var duplicate = r && r.status === 409 && j.error === 'duplicate';
+        if (r && j.response_id === id && ((r.status === 200 && j.ok === true) || duplicate)) {
+          ui.done = { mode: 'server', response_id: id, received_at: j.received_at, duplicate: duplicate, lang: S.lang };
+          // Don't clear another response if someone started one in a different tab.
+          var current = loadDraft();
+          var marker = lsGet(KEY_DONE);
+          try { marker = marker && JSON.parse(marker); } catch (e) { marker = null; }
+          if ((!current || current.response_id === id) && (!marker || marker.response_id === id)) {
+            if (!lsSet(KEY_DONE, JSON.stringify(ui.done))) lsDel(KEY_DONE);
+            if (current) lsDel(KEY_DRAFT);
           }
-          ui.submitting = false; ui.error = P('submit_error', { msg: j.detail || ('HTTP ' + r.status) }); render(); live(ui.error);
-        })
-        .catch(function () {
-          if (!retried && ENDPOINTS.length > 1) {      // network failure: look for another reachable endpoint and retry once
-            checkHealth().then(function () {
-              if (ui.mode === 'server') postResponse(resp, true);
-              else { ui.submitting = false; ui.error = P('submit_error', { msg: I.err_network }); render(); live(ui.error); }
-            });
-            return;
-          }
-          ui.submitting = false; ui.error = P('submit_error', { msg: I.err_network }); render(); live(ui.error);
-        });
+          lsDel(KEY_LOCAL + id);
+          pending = null; ui.submitting = false; ui.mode = 'server'; render(); focusMain();
+          return;
+        }
+        if (r && (r.status === 400 || r.status === 413 || r.status === 422) && j.error === 'invalid') {
+          fail(P('submit_error', { msg: j.detail || ('HTTP ' + r.status) }));
+          return;
+        }
+        attempt();
+      });
+    }
+    attempt();
   }
+  function resumePending() {
+    if (!ui.done || ui.done.mode !== 'pending' || ui.error || document.hidden || Date.now() - lastTry < 3000) return;
+    sendPending();
+  }
+  window.addEventListener('online', function () {
+    if (ui.done) resumePending();
+    else if (!LOCAL_ONLY && ui.mode === 'offline') probe();
+  });
+  window.addEventListener('pageshow', resumePending);
+  document.addEventListener('visibilitychange', resumePending);
 
   // ------------------------------------------------------------------ rendering helpers
   function attrsFor(act, ctx, id) {
@@ -383,7 +451,9 @@
   function renderStatus() {
     if (ui.done) { $status.innerHTML = ''; return; }
     var parts = [], m = ui.mode === 'checking' ? 'mode_checking' : ui.mode === 'server' ? 'mode_server' : 'mode_offline';
+    if (ui.mode === 'offline' && !LOCAL_ONLY) m = 'mode_unreachable';
     parts.push('<span class="mode mode-' + ui.mode + '" data-testid="mode"><span class="long">' + T(m, null, true) + '</span><span class="short">' + T(m + '_short', null, true) + '</span></span>');
+    if (m === 'mode_unreachable') parts.push('<button type="button" class="link-btn" data-act="retry-connect">' + T('retry_connect', null, true) + '</button>');
     if (S && S.data_origin === 'preview') parts.push('<span class="mode mode-preview"><span class="long">' + T('mode_preview', null, true) + '</span><span class="short">' + T('mode_preview_short', null, true) + '</span></span>');
     if (!ui.storageOK) parts.push('<span class="warn">' + T('storage_unavailable', null, true) + '</span>');
     if (ui.restored) parts.push('<span class="restored">' + T('draft_restored', null, true) + ' <button type="button" class="link-btn" data-act="start-over">' + T('start_over', null, true) + '</button></span>');
@@ -492,8 +562,8 @@
   }
   function submitButton() {
     var ready = firstIncomplete() === STEPS.length - 1;
-    return '<button type="button" class="btn primary" data-act="submit" data-testid="submit"' + (ui.submitting || !ready || ui.mode === 'checking' ? ' disabled' : '') + '>' +
-      (ui.submitting ? T('submitting', null, true) : ui.mode === 'server' ? T('submit_server', null, true) : T('submit_offline', null, true)) + '</button>';
+    return '<button type="button" class="btn primary" data-act="submit" data-testid="submit"' + (ui.submitting || !ready ? ' disabled' : '') + '>' +
+      T(LOCAL_ONLY ? 'submit_offline' : 'submit_server', null, true) + '</button>';
   }
   function editBtn(stepIndex) { return '<button type="button" class="link-btn" ' + attrsFor('goto', null, String(stepIndex)) + '>' + T('edit', null, true) + '</button>'; }
   function rankedList(r) {
@@ -520,7 +590,7 @@
     h += '<section class="review-sec"><div class="rs-head"><h3>' + T('r_top') + '</h3>' + editBtn(STEPS.indexOf('top')) + '</div><div data-testid="review-top">' + rankedList(rc('top')) + '</div></section>';
     h += '<section class="review-sec"><div class="rs-head"><h3>' + T('r_sugg') + '</h3>' + editBtn(STEPS.indexOf('missing')) + '</div>' + suggestionList(S.suggestions, false) + '</section>';
     var server = ui.mode === 'server';
-    h += '<div class="alert ' + (server ? 'alert-info' : 'alert-warn') + '" data-testid="dest">' + (server ? T('dest_server') : T('dest_offline')) + '</div>' +
+    h += '<div class="alert ' + (server ? 'alert-info' : 'alert-warn') + '" data-testid="dest">' + T(LOCAL_ONLY ? 'dest_offline' : 'dest_server') + '</div>' +
       '<p><button type="button" class="link-btn" data-act="download-draft">' + T('download_json', null, true) + '</button></p>';
     return '<div class="step step-review" data-testid="step-review"><h2>' + T('review_title') + '</h2><p>' + T('review_text') + '</p>' + errorBox() + h + '</div>' + navBar('', true);
   }
@@ -530,9 +600,21 @@
       h = '<div class="done done-server" data-testid="done-server"><h2>' + T('done_server_title') + '</h2><p>' + T('done_server_text', { code: code }) + '</p>' +
         (d.duplicate ? '<p class="muted">' + T('done_dup_text') + '</p>' : '') + '</div>';
     } else {
-      var where = location.protocol === 'file:' ? 'file://' + decodeURIComponent(location.pathname) : location.origin;
-      h = '<div class="done done-offline alert-warn" data-testid="done-offline"><h2>' + T('done_offline_title') + '</h2><p>' + T('done_offline_text', { where: where }) + '</p>' +
-        '<p><button type="button" class="btn primary" data-act="download-local">' + T('download_json', null, true) + '</button></p></div>';
+      var title = ui.submitting ? 'submitting' : !pending ? 'missing_copy' :
+        !ui.storageOK ? 'volatile_title' : d.mode === 'offline' ? 'done_offline_title' : 'pending_title';
+      h = '<div class="done done-offline alert-warn" data-testid="done-offline"><h2 role="status">' + T(title) + '</h2>' + errorBox();
+      if (pending) {
+        if (!ui.storageOK) h += '<p>' + T('storage_unavailable') + '</p>';
+        if (!ui.submitting) {
+          h += '<p>' + T(LOCAL_ONLY ? 'dest_offline' : d.mode === 'offline' ? 'resend_text' : 'pending_text') + '</p>';
+          if (!LOCAL_ONLY) h += '<p><button type="button" class="btn primary" data-act="retry-submit">' + T('resend', null, true) + '</button></p>';
+        }
+        h += '<p><button type="button" class="btn" data-act="download-local">' + T('download_json', null, true) + '</button></p>' +
+          '<details class="field"><summary>' + T('copy_manually', null, true) + '</summary><p>' + T('copy_warning') + '</p>' +
+          '<textarea readonly rows="5" aria-label="JSON">' + esc(JSON.stringify(pending)) + '</textarea></details>';
+      }
+      h += '</div>';
+      if (pending) return '<div class="step">' + h + '</div>';
     }
     return '<div class="step">' + h + '<p class="new-resp"><button type="button" class="link-btn" data-act="new-response">' + T('new_response', null, true) + '</button></p></div>';
   }
@@ -703,9 +785,11 @@
       case 'save-sugg': saveSugg(); break;
       case 'submit': submit(); break;
       case 'download-draft': downloadJSON(buildResponse(false)); break;
-      case 'download-local': { var raw = lsGet(KEY_LOCAL + ui.done.response_id); if (raw) downloadJSON(JSON.parse(raw)); break; }
+      case 'download-local': if (pending) downloadJSON(pending); break;
+      case 'retry-submit': retryCount = 0; sendPending(); break;
+      case 'retry-connect': probe(); break;
       case 'start-over': if (window.confirm(P('confirm_start_over'))) { lsDel(KEY_DRAFT); S = newState(); ui.restored = false; save(); render(); focusMain(); } break;
-      case 'new-response': if (window.confirm(P('confirm_new'))) { lsDel(KEY_DONE); ui.done = null; S = newState(); ui.restored = false; save(); render(); focusMain(); } break;
+      case 'new-response': if (!pending && window.confirm(P('confirm_new'))) { lsDel(KEY_DONE); ui.done = null; ui.error = ''; retryCount = 0; S = newState(); ui.restored = false; save(); render(); focusMain(); probe(); } break;
       default: break;
     }
   }
@@ -887,16 +971,27 @@
       return d;
     } catch (e) { return null; }
   }
+  function probe() {
+    ui.mode = 'checking';
+    renderStatus();
+    ui.healthPromise = checkHealth().then(function () {
+      if (S && !ui.done) { S.mode = ui.mode; save(); renderStatus(); }
+    });
+  }
   function init() {
-    if (!BANK || !I) { $main.textContent = 'Survey data failed to load.'; return; }
     var doneRaw = lsGet(KEY_DONE);
     if (doneRaw) { try { ui.done = JSON.parse(doneRaw); } catch (e) { ui.done = null; } }
-    if (ui.done) { S = { lang: ui.done.lang || 'bi' }; render(); return; }
+    if (ui.done) {
+      S = { lang: ui.done.lang || 'bi' };
+      if (ui.done.mode !== 'server') pending = readLocal(ui.done.response_id);
+      if (ui.done.mode === 'offline' && ui.done.pending === true) ui.done.mode = 'pending';
+      render(); resumePending(); return;
+    }
     var d = loadDraft();
     if (d) { S = d; ui.restored = d.step > 0 || !!d.respondent.name; if (S.step > firstIncomplete()) S.step = firstIncomplete(); }
     else S = newState();
     save();
-    ui.healthPromise = checkHealth().then(function () { if (S && !ui.done) { S.mode = ui.mode; save(); } render(); });
+    probe();
     render();
   }
   window.__survey = {

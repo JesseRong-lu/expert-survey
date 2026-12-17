@@ -256,6 +256,10 @@ details.defs-more { margin-top: .5rem; }
 .alert-warn { background: var(--warn-bg); border: 1px solid #e8cf8f; color: #5b3d00; }
 .done { border-radius: var(--radius); padding: 1.2rem 1.3rem; margin: 1rem 0; }
 .done-server { background: #eef7f0; border: 1px solid #9cc8a9; }
+.done-offline { overflow-wrap: anywhere; }
+.done-offline .btn { max-width: 100%; min-height: 44px; }
+.done-offline summary { cursor: pointer; text-decoration: underline; }
+.done-offline textarea { color: var(--fg); font: .85rem monospace; }
 .new-resp { font-size: .85rem; }
 
 /* modal */
