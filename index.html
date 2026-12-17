@@ -125,6 +125,46 @@ main:focus, main:focus-visible { outline: none; }
 .instr { font-weight: 500; }
 .legend, .privacy-line { font-size: .85rem; color: var(--muted); }
 
+/* Instructions share the preparation step. Practice controls mimic the ranking badges. */
+.step-guide { max-width: 1000px; margin: 0 auto; padding-bottom: .5rem; }
+.guide-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem 1rem;
+  padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.guide-head h2, .guide-head p { margin: 0; }
+.guide-head p { color: var(--accent); font-size: .9rem; }
+.guide-head .bi-en { font-size: .85em; font-weight: 400; }
+.guide-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 2.5rem; margin: 1.25rem 0; }
+.guide-grid h3 { color: var(--accent); margin-bottom: .85rem; }
+.guide-grid .bi { display: flex; gap: .15rem; }
+.guide-outline { padding: 0; margin: 0; list-style: none; }
+.guide-outline > li { display: grid; grid-template-columns: 3rem minmax(0, 1fr); gap: .7rem; align-items: start; }
+.guide-outline > li + li { margin-top: 1rem; }
+.guide-number { color: var(--accent); background: var(--accent-bg); border-radius: 6px; font-weight: 700;
+  text-align: center; padding: .12rem 0; font-variant-numeric: tabular-nums; }
+.guide-outline summary { margin-top: .3rem; cursor: pointer; color: var(--accent); font-size: .9rem; padding: .25rem 0; }
+.guide-outline details ol { padding-left: 1.5rem; font-size: .9rem; }
+.guide-outline details li { margin-top: .35rem; }
+.guide-outline details li::marker { color: var(--muted); }
+.guide-try { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: .7rem .9rem; margin: .9rem 0; }
+.guide-try-head { display: flex; justify-content: space-between; align-items: center; gap: .25rem .75rem; flex-wrap: wrap; font-size: .92rem; }
+.guide-choices { display: flex; gap: .55rem; margin: .5rem 0; }
+.guide-choices button { flex: 1; display: flex; align-items: center; justify-content: center; gap: .5rem; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; cursor: pointer; font-weight: 600; padding: .45rem .25rem; min-height: 46px; }
+.guide-choices button[aria-pressed=true] { background: var(--accent-bg); border-color: var(--accent); }
+.step-guide .legend { padding-top: .85rem; border-top: 1px solid var(--line); }
+.step-guide + .actionbar { position: static; }
+.step-guide + .actionbar .ab-inner { max-width: calc(1000px + 2rem); margin: auto; justify-content: flex-end; }
+.step-guide + .actionbar .ab-status { display: none; }
+.actionbar .primary .sep { color: inherit; }
+@media (max-width: 800px) {
+  .guide-head { padding-bottom: .7rem; }
+  .guide-head h2 { font-size: 1.18rem; }
+  .guide-grid { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; margin: .9rem 0; font-size: .95rem; }
+  .guide-outline > li + li { margin-top: .65rem; }
+  .guide-grid h3 { margin-bottom: .6rem; }
+  .guide-try { padding: .6rem; }
+  .step-guide + .actionbar .ab-btns .primary { flex-grow: 1.6; }
+}
+
 /* ranking layout */
 .rank-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 1rem; align-items: start; }
 @media (max-width: 959px) { .rank-layout { grid-template-columns: minmax(0, 1fr); } }
@@ -402,8 +442,28 @@ window.I18N = {
   st_review: ["确认并提交", "Review and submit"],
   category_k: ["大项 {i} / 9", "Category {i} of 9"],
 
-  intro_overview: ["填完本页基本信息后进入正式问卷，共 {n} 步，约需 15–20 分钟：先逐一查看 9 个大项，把每个大项下的子项排序（每步 2–6 条），再为 9 个大项排序，最后可以补充清单中遗漏的方面",
-                   "After this page, the survey itself has {n} steps and takes about 15–20 minutes: go through the 9 categories one at a time and rank the sub-items in each (2–6 per step), then rank the 9 categories, and finally add anything you think is missing."],
+  intro_overview: ["问卷约需 15–20 分钟，填完基本信息后，下一页会介绍问卷内容和排序方法",
+                   "Allow 15–20 minutes. The next page explains what the survey covers and how to rank items."],
+  guide_title: ["填写说明", "Before you start"],
+  guide_meta: ["共 {n} 步 · 约 15–20 分钟", "{n} steps · 15–20 minutes"],
+  guide_outline: ["问卷大纲", "Survey outline"],
+  guide_groups: ["逐一查看 9 个大项，每页给 2–6 个子项或诊断问题排序", "Work through nine categories. Rank 2–6 items or diagnostic questions per page."],
+  guide_list: ["查看 9 个大项", "View the nine categories"],
+  guide_top: ["比较全部 9 个大项，按重要性排序", "Rank the nine categories by importance."],
+  guide_extra: ["补充您认为遗漏的方面，可跳过", "Add anything you think is missing, if you wish."],
+  guide_review: ["核对答案，可返回修改，提交后请等到出现回执编号", "Review and edit your answers. After submitting, wait for your receipt number."],
+  guide_offline: ["核对答案，可返回修改，最后保存并下载答卷副本", "Review and edit your answers, then save and download a copy."],
+  guide_how: ["如何排序", "How to rank"],
+  guide_pick: ["条目随机排列，请先读完本页，再从最有助于读者理解证明的条目开始，按重要性从高到低依次点选，第 1 名最重要",
+               "Items appear in random order. Read the list first. Start with the item that helps readers understand the proof most, then select the rest in order of importance."],
+  guide_adjust: ["再点一次可取消，在“您的排序”中可用 ↑ ↓ 调整名次，或按住 ⠿ 拖动",
+                 "Tap again to undo a choice. In “Your ranking”, use ↑ ↓ to move an item or hold ⠿ and drag."],
+  guide_unable: ["不熟悉的条目可选“无法判断”，每条都已排名或标记后，即可进入下一步",
+                 "Choose “Unable to judge” for unfamiliar items. You can continue once each item is ranked or marked."],
+  guide_try: ["试一试", "Try it"],
+  guide_note: ["依次点选字母，练习可跳过，不计入答卷", "Tap the letters in any order. Practice is optional and is never submitted."],
+  guide_reset: ["重置", "Reset"],
+  guide_start: ["开始排序", "Start ranking"],
   legend: ["英文为原版表述，中文为译文，灰色短句是本问卷所加的说明，不属于原量表",
            "English is the original wording; Chinese is a translation. Short grey notes were written for this survey and are not part of the original rubric."],
   privacy_short: ["姓名和背景信息只有研究者能看到，导出时与排序答案分表保存；草稿自动保存在本浏览器",
@@ -441,7 +501,7 @@ window.I18N = {
   years_10_20: ["10–20 年", "10–20 years"],
   years_gt20: ["20 年以上", "More than 20 years"],
   info_missing: ["请填写姓名，并选择研究方向和职业阶段", "Please enter your name and choose your research area and career stage."],
-  info_ready: ["可以开始了", "Ready to start."],
+  info_ready: ["下一页查看填写说明", "Instructions are on the next page."],
 
   reminder: ["排序依据：对读者理解证明的重要性", "Criterion: importance for the reader's understanding of the proof"],
   group_intro: ["请把本大项下的 {n} 条子项全部按重要性排序，第 1 名最重要", "Rank all {n} sub-items of this category by importance, 1 = most important."],
@@ -590,7 +650,7 @@ window.I18N = {
 </script>
 <script data-source="assets/app.js">
 /* Expert rubric survey (v2): step-by-step bilingual ranking questionnaire.
-   info -> rank sub-items of each of the 9 categories (one category per step) -> rank the 9 categories
+   info -> guide -> rank sub-items of each of the 9 categories (one category per step) -> rank the 9 categories
    -> optional additions -> review & submit. Vanilla JS, no build step, works from file:// too. */
 (function () {
   'use strict';
@@ -636,7 +696,7 @@ window.I18N = {
   var $live = document.getElementById('live');
 
   var S = null;
-  var ui = { mode: 'checking', healthPromise: null, restored: false, storageOK: true, done: null, showEn: {},
+  var ui = { mode: 'checking', healthPromise: null, restored: false, storageOK: true, done: null, showEn: {}, practice: [],
     openDetails: {}, modal: null, modalReturn: null, error: '', submitting: false };
 
   // ------------------------------------------------------------------ utilities
@@ -802,9 +862,12 @@ window.I18N = {
   }
 
   // ------------------------------------------------------------------ navigation
-  function goStep(i) {
+  // The guide shares preparation step 0. Keep the v2 draft indices and exported step_order stable.
+  function goStep(i, guide) {
     if (i < 0 || i >= STEPS.length || i > firstIncomplete()) return;
     markGroupTime();
+    S.guide = i === 0 && !!guide && stepComplete(0);
+    ui.practice = [];
     S.step = i; S.max_step = Math.max(S.max_step || 0, i); ui.error = '';
     save(); render(); focusMain();
   }
@@ -1015,8 +1078,8 @@ window.I18N = {
   }
   function navBar(statusHTML, ok) {
     var i = S.step, last = i === STEPS.length - 1;
-    var next = last ? '' : '<button type="button" class="btn primary" data-act="next" data-testid="next"' + (stepComplete(i) ? '' : ' disabled') + '>' + T('next', null, true) + ' →</button>';
-    var prev = i > 0 ? '<button type="button" class="btn" data-act="prev" data-testid="prev">← ' + T('prev', null, true) + '</button>' : '';
+    var next = last ? '' : '<button type="button" class="btn primary" data-act="next" data-testid="next"' + (stepComplete(i) ? '' : ' disabled') + '>' + T(S.guide ? 'guide_start' : 'next', null, true) + ' →</button>';
+    var prev = i > 0 || S.guide ? '<button type="button" class="btn" data-act="prev" data-testid="prev">← ' + T('prev', null, true) + '</button>' : '';
     var sub = last ? submitButton() : '';
     return '<div class="actionbar"><div class="ab-inner"><div class="ab-status' + (ok ? ' ok' : '') + '" data-testid="ab-status">' + (statusHTML || '') + '</div><div class="ab-btns">' + prev + next + sub + '</div></div></div>';
   }
@@ -1051,8 +1114,8 @@ window.I18N = {
     $status.innerHTML = '<div class="sb-inner">' + parts.join('') + '</div>';
   }
   function renderProgress() {
-    if (ui.done || !S) { $progress.innerHTML = ''; return; }
-    var reach = firstIncomplete(), n = STEPS.length - 1;   // step 0 (about you) is preparation, not counted
+    if (ui.done || !S || S.guide) { $progress.innerHTML = ''; return; }
+    var reach = S.step === 0 && !S.max_step ? 0 : firstIncomplete(), n = STEPS.length - 1;
     var segs = STEPS.map(function (s, i) {
       var cls = (i === S.step ? 'cur' : '') + (stepComplete(i) && i <= (S.max_step || 0) ? ' seg-done' : '') + (i <= reach ? '' : ' locked');
       return '<li class="' + cls + (i === 0 ? ' seg-prep' : '') + '"><button type="button" ' + attrsFor('goto', null, String(i)) + (i === S.step ? ' aria-current="step"' : '') + (i <= reach && i !== S.step ? '' : ' disabled') +
@@ -1070,8 +1133,7 @@ window.I18N = {
       return '<label class="check"><input type="checkbox" id="area-' + a + '" data-act="info-area" value="' + a + '"' + (w.areas.indexOf(a) >= 0 ? ' checked' : '') + '> ' + T('area_' + a, null, true) + '</label>';
     }).join('');
     var h = '<div class="step step-info" data-testid="step-info">' + promptBox() +
-      '<p class="instr">' + T('intro_overview', { n: STEPS.length - 1 }) + '</p>' +
-      '<p class="legend">' + T('legend') + '</p>' +
+      '<p class="instr">' + T('intro_overview') + '</p>' +
       '<form class="info-form" id="info-form" autocomplete="on" novalidate><h2>' + T('about_you') + '</h2>' +
       '<div class="field"><label for="f-name">' + T('f_name', null, true) + ' <span class="req">*</span></label><input id="f-name" data-act="info" name="name" type="text" maxlength="200" autocomplete="name" value="' + esc(w.name) + '" required></div>' +
       '<div class="field"><label for="f-aff">' + T('f_aff', null, true) + '</label><input id="f-aff" data-act="info" name="affiliation" type="text" maxlength="300" autocomplete="organization" value="' + esc(w.affiliation) + '"></div>' +
@@ -1084,6 +1146,32 @@ window.I18N = {
       YEARS.map(function (y) { return opt('years_', y, w.years); }).join('') + '</select></div></form>' +
       '<p class="privacy-line">' + T('privacy_short') + ' <button type="button" class="link-btn" data-act="open-privacy">' + T('details', null, true) + '</button></p></div>';
     return h + navBar(ok ? T('info_ready') : T('info_missing'), ok);
+  }
+
+  function viewGuide() {
+    var outline = [['1–' + GROUP_IDS.length, 'guide_groups'], [STEPS.indexOf('top'), 'guide_top'],
+      [STEPS.indexOf('missing'), 'guide_extra'], [STEPS.indexOf('review'), LOCAL_ONLY ? 'guide_offline' : 'guide_review']];
+    var list = det('guide-list', T('guide_list', null, true), '<ol>' + GROUP_IDS.map(function (id) {
+        return '<li>' + dual(esc(entZh(id)), esc(entEn(id))) + '</li>';
+      }).join('') + '</ol>');
+    var rows = outline.map(function (row, i) {
+      return '<li><span class="guide-number">' + row[0] + '</span><div>' + T(row[1]) + (i === 0 ? list : '') + '</div></li>';
+    }).join('');
+    var practice = ['A', 'B', 'C'].map(function (id) {
+      var rank = ui.practice.indexOf(id) + 1;
+      return '<button type="button" ' + attrsFor('practice', null, id) + ' aria-pressed="' + !!rank +
+        '" aria-label="' + esc(P('rank_card_label', { name: id, state: rank ? P('rank_n', { n: rank }) : P('not_ranked') })) +
+        '"><span aria-hidden="true" class="badge' + (rank ? '' : ' empty') + '">' + (rank || '+') + '</span>' + id + '</button>';
+    }).join('');
+    return '<div class="step step-guide" data-testid="step-guide">' +
+      '<div class="guide-head"><h2>' + T('guide_title') + '</h2><p>' + T('guide_meta', { n: STEPS.length - 1 }) + '</p></div>' +
+      '<div class="guide-grid"><section><h3>' + T('guide_outline', null, true) + '</h3><ol class="guide-outline">' + rows + '</ol></section>' +
+      '<section><h3>' + T('guide_how', null, true) + '</h3><p>' + T('guide_pick') + '</p>' +
+      '<div class="guide-try"><div class="guide-try-head"><strong>' + T('guide_try', null, true) + '</strong>' +
+      '<button type="button" class="link-btn" data-act="practice-reset">' + T('guide_reset', null, true) + '</button></div>' +
+      '<div class="guide-choices">' + practice + '</div><div class="muted small">' + T('guide_note') + '</div></div>' +
+      '<p>' + T('guide_adjust') + '</p><p>' + T('guide_unable') + '</p></section></div>' +
+      '<p class="legend">' + T('legend') + '</p></div>' + navBar('', true);
   }
 
   function itemCard(ctx, id, level) {
@@ -1325,10 +1413,11 @@ window.I18N = {
     document.documentElement.lang = L() === 'en' ? 'en' : 'zh-CN';
     document.title = P('title');
     renderHeader(); renderStatus(); renderProgress();
-    var s = S && !ui.done ? STEPS[S.step] : null;
+    var s = S && !ui.done ? (S.guide ? 'guide' : STEPS[S.step]) : null;
     if (ui.done) $main.innerHTML = viewDone();
     else if (!S) $main.innerHTML = '';
     else if (s === 'info') $main.innerHTML = viewInfo();
+    else if (s === 'guide') $main.innerHTML = viewGuide();
     else if (s.indexOf('g:') === 0) $main.innerHTML = viewGroup(s.slice(2));
     else if (s === 'top') $main.innerHTML = viewTop();
     else if (s === 'missing') $main.innerHTML = viewMissing();
@@ -1364,8 +1453,19 @@ window.I18N = {
       case 'open-privacy': openModal({ type: 'privacy' }, el); break;
       case 'close-modal': case 'modal-backdrop': closeModal(); break;
       case 'goto': goStep(parseInt(id, 10)); break;
-      case 'next': if (stepComplete(S.step)) goStep(S.step + 1); break;
-      case 'prev': goStep(S.step - 1); break;
+      case 'next':
+        if (!stepComplete(S.step)) break;
+        if (S.step === 0 && !S.guide) goStep(0, true);
+        else goStep(S.step + 1);
+        break;
+      case 'prev': goStep(S.guide ? 0 : S.step - 1, S.step === 1); break;
+      case 'practice': {
+        var idx = ui.practice.indexOf(id);
+        if (idx < 0) ui.practice.push(id);
+        else ui.practice.splice(idx, 1);
+        render(); live(ui.practice.join(', ') || P('order_empty')); break;
+      }
+      case 'practice-reset': ui.practice = []; render(); live(P('order_empty')); break;
       case 'add-sugg': {
         var isG = ctx && ctx !== 'final';
         openModal({ type: 'sugg', id: null, draft: { context: isG ? 'group' : 'final', group_id: isG ? ctx : null, name: '', detail: '', group_choice: isG ? ctx : '', new_group_name: '', position_relation: '', position_target: '' } }, el);

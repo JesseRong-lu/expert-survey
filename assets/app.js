@@ -1,5 +1,5 @@
 /* Expert rubric survey (v2): step-by-step bilingual ranking questionnaire.
-   info -> rank sub-items of each of the 9 categories (one category per step) -> rank the 9 categories
+   info -> guide -> rank sub-items of each of the 9 categories (one category per step) -> rank the 9 categories
    -> optional additions -> review & submit. Vanilla JS, no build step, works from file:// too. */
 (function () {
   'use strict';
@@ -45,7 +45,7 @@
   var $live = document.getElementById('live');
 
   var S = null;
-  var ui = { mode: 'checking', healthPromise: null, restored: false, storageOK: true, done: null, showEn: {},
+  var ui = { mode: 'checking', healthPromise: null, restored: false, storageOK: true, done: null, showEn: {}, practice: [],
     openDetails: {}, modal: null, modalReturn: null, error: '', submitting: false };
 
   // ------------------------------------------------------------------ utilities
@@ -211,9 +211,12 @@
   }
 
   // ------------------------------------------------------------------ navigation
-  function goStep(i) {
+  // The guide shares preparation step 0. Keep the v2 draft indices and exported step_order stable.
+  function goStep(i, guide) {
     if (i < 0 || i >= STEPS.length || i > firstIncomplete()) return;
     markGroupTime();
+    S.guide = i === 0 && !!guide && stepComplete(0);
+    ui.practice = [];
     S.step = i; S.max_step = Math.max(S.max_step || 0, i); ui.error = '';
     save(); render(); focusMain();
   }
@@ -424,8 +427,8 @@
   }
   function navBar(statusHTML, ok) {
     var i = S.step, last = i === STEPS.length - 1;
-    var next = last ? '' : '<button type="button" class="btn primary" data-act="next" data-testid="next"' + (stepComplete(i) ? '' : ' disabled') + '>' + T('next', null, true) + ' →</button>';
-    var prev = i > 0 ? '<button type="button" class="btn" data-act="prev" data-testid="prev">← ' + T('prev', null, true) + '</button>' : '';
+    var next = last ? '' : '<button type="button" class="btn primary" data-act="next" data-testid="next"' + (stepComplete(i) ? '' : ' disabled') + '>' + T(S.guide ? 'guide_start' : 'next', null, true) + ' →</button>';
+    var prev = i > 0 || S.guide ? '<button type="button" class="btn" data-act="prev" data-testid="prev">← ' + T('prev', null, true) + '</button>' : '';
     var sub = last ? submitButton() : '';
     return '<div class="actionbar"><div class="ab-inner"><div class="ab-status' + (ok ? ' ok' : '') + '" data-testid="ab-status">' + (statusHTML || '') + '</div><div class="ab-btns">' + prev + next + sub + '</div></div></div>';
   }
@@ -460,8 +463,8 @@
     $status.innerHTML = '<div class="sb-inner">' + parts.join('') + '</div>';
   }
   function renderProgress() {
-    if (ui.done || !S) { $progress.innerHTML = ''; return; }
-    var reach = firstIncomplete(), n = STEPS.length - 1;   // step 0 (about you) is preparation, not counted
+    if (ui.done || !S || S.guide) { $progress.innerHTML = ''; return; }
+    var reach = S.step === 0 && !S.max_step ? 0 : firstIncomplete(), n = STEPS.length - 1;
     var segs = STEPS.map(function (s, i) {
       var cls = (i === S.step ? 'cur' : '') + (stepComplete(i) && i <= (S.max_step || 0) ? ' seg-done' : '') + (i <= reach ? '' : ' locked');
       return '<li class="' + cls + (i === 0 ? ' seg-prep' : '') + '"><button type="button" ' + attrsFor('goto', null, String(i)) + (i === S.step ? ' aria-current="step"' : '') + (i <= reach && i !== S.step ? '' : ' disabled') +
@@ -479,8 +482,7 @@
       return '<label class="check"><input type="checkbox" id="area-' + a + '" data-act="info-area" value="' + a + '"' + (w.areas.indexOf(a) >= 0 ? ' checked' : '') + '> ' + T('area_' + a, null, true) + '</label>';
     }).join('');
     var h = '<div class="step step-info" data-testid="step-info">' + promptBox() +
-      '<p class="instr">' + T('intro_overview', { n: STEPS.length - 1 }) + '</p>' +
-      '<p class="legend">' + T('legend') + '</p>' +
+      '<p class="instr">' + T('intro_overview') + '</p>' +
       '<form class="info-form" id="info-form" autocomplete="on" novalidate><h2>' + T('about_you') + '</h2>' +
       '<div class="field"><label for="f-name">' + T('f_name', null, true) + ' <span class="req">*</span></label><input id="f-name" data-act="info" name="name" type="text" maxlength="200" autocomplete="name" value="' + esc(w.name) + '" required></div>' +
       '<div class="field"><label for="f-aff">' + T('f_aff', null, true) + '</label><input id="f-aff" data-act="info" name="affiliation" type="text" maxlength="300" autocomplete="organization" value="' + esc(w.affiliation) + '"></div>' +
@@ -493,6 +495,32 @@
       YEARS.map(function (y) { return opt('years_', y, w.years); }).join('') + '</select></div></form>' +
       '<p class="privacy-line">' + T('privacy_short') + ' <button type="button" class="link-btn" data-act="open-privacy">' + T('details', null, true) + '</button></p></div>';
     return h + navBar(ok ? T('info_ready') : T('info_missing'), ok);
+  }
+
+  function viewGuide() {
+    var outline = [['1–' + GROUP_IDS.length, 'guide_groups'], [STEPS.indexOf('top'), 'guide_top'],
+      [STEPS.indexOf('missing'), 'guide_extra'], [STEPS.indexOf('review'), LOCAL_ONLY ? 'guide_offline' : 'guide_review']];
+    var list = det('guide-list', T('guide_list', null, true), '<ol>' + GROUP_IDS.map(function (id) {
+        return '<li>' + dual(esc(entZh(id)), esc(entEn(id))) + '</li>';
+      }).join('') + '</ol>');
+    var rows = outline.map(function (row, i) {
+      return '<li><span class="guide-number">' + row[0] + '</span><div>' + T(row[1]) + (i === 0 ? list : '') + '</div></li>';
+    }).join('');
+    var practice = ['A', 'B', 'C'].map(function (id) {
+      var rank = ui.practice.indexOf(id) + 1;
+      return '<button type="button" ' + attrsFor('practice', null, id) + ' aria-pressed="' + !!rank +
+        '" aria-label="' + esc(P('rank_card_label', { name: id, state: rank ? P('rank_n', { n: rank }) : P('not_ranked') })) +
+        '"><span aria-hidden="true" class="badge' + (rank ? '' : ' empty') + '">' + (rank || '+') + '</span>' + id + '</button>';
+    }).join('');
+    return '<div class="step step-guide" data-testid="step-guide">' +
+      '<div class="guide-head"><h2>' + T('guide_title') + '</h2><p>' + T('guide_meta', { n: STEPS.length - 1 }) + '</p></div>' +
+      '<div class="guide-grid"><section><h3>' + T('guide_outline', null, true) + '</h3><ol class="guide-outline">' + rows + '</ol></section>' +
+      '<section><h3>' + T('guide_how', null, true) + '</h3><p>' + T('guide_pick') + '</p>' +
+      '<div class="guide-try"><div class="guide-try-head"><strong>' + T('guide_try', null, true) + '</strong>' +
+      '<button type="button" class="link-btn" data-act="practice-reset">' + T('guide_reset', null, true) + '</button></div>' +
+      '<div class="guide-choices">' + practice + '</div><div class="muted small">' + T('guide_note') + '</div></div>' +
+      '<p>' + T('guide_adjust') + '</p><p>' + T('guide_unable') + '</p></section></div>' +
+      '<p class="legend">' + T('legend') + '</p></div>' + navBar('', true);
   }
 
   function itemCard(ctx, id, level) {
@@ -734,10 +762,11 @@
     document.documentElement.lang = L() === 'en' ? 'en' : 'zh-CN';
     document.title = P('title');
     renderHeader(); renderStatus(); renderProgress();
-    var s = S && !ui.done ? STEPS[S.step] : null;
+    var s = S && !ui.done ? (S.guide ? 'guide' : STEPS[S.step]) : null;
     if (ui.done) $main.innerHTML = viewDone();
     else if (!S) $main.innerHTML = '';
     else if (s === 'info') $main.innerHTML = viewInfo();
+    else if (s === 'guide') $main.innerHTML = viewGuide();
     else if (s.indexOf('g:') === 0) $main.innerHTML = viewGroup(s.slice(2));
     else if (s === 'top') $main.innerHTML = viewTop();
     else if (s === 'missing') $main.innerHTML = viewMissing();
@@ -773,8 +802,19 @@
       case 'open-privacy': openModal({ type: 'privacy' }, el); break;
       case 'close-modal': case 'modal-backdrop': closeModal(); break;
       case 'goto': goStep(parseInt(id, 10)); break;
-      case 'next': if (stepComplete(S.step)) goStep(S.step + 1); break;
-      case 'prev': goStep(S.step - 1); break;
+      case 'next':
+        if (!stepComplete(S.step)) break;
+        if (S.step === 0 && !S.guide) goStep(0, true);
+        else goStep(S.step + 1);
+        break;
+      case 'prev': goStep(S.guide ? 0 : S.step - 1, S.step === 1); break;
+      case 'practice': {
+        var idx = ui.practice.indexOf(id);
+        if (idx < 0) ui.practice.push(id);
+        else ui.practice.splice(idx, 1);
+        render(); live(ui.practice.join(', ') || P('order_empty')); break;
+      }
+      case 'practice-reset': ui.practice = []; render(); live(P('order_empty')); break;
       case 'add-sugg': {
         var isG = ctx && ctx !== 'final';
         openModal({ type: 'sugg', id: null, draft: { context: isG ? 'group' : 'final', group_id: isG ? ctx : null, name: '', detail: '', group_choice: isG ? ctx : '', new_group_name: '', position_relation: '', position_target: '' } }, el);
