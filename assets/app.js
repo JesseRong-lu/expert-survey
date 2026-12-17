@@ -158,7 +158,7 @@
   function rankDone(ctx) { var r = rc(ctx); return r.ranking.length + r.unable.length === r.ids.length; }
   function stepComplete(i) {
     var s = STEPS[i];
-    if (s === 'info') { var w = S.respondent; return !!(w.name.trim() && w.areas.length && w.stage); }
+    if (s === 'info') { var w = S.respondent; return !!(w.areas.length && w.stage); }
     if (s.indexOf('g:') === 0) return rankDone(s.slice(2));
     if (s === 'top') return rankDone('top');
     return s === 'missing';
@@ -270,6 +270,7 @@
     var w = S.respondent;
     return {
       schema: SCHEMA, response_id: S.response_id, bank_version: S.bank_version, data_origin: S.data_origin,
+      wording_version: BANK.wording_version,
       mode: ui.mode === 'server' ? 'server' : 'offline', lang: S.lang, lang_history: S.lang_history.slice(),
       started_at: S.started_at, submitted_at: final ? nowISO() : null, draft_copy: !final,
       respondent: { name: w.name.trim(), affiliation: w.affiliation.trim(), areas: w.areas.slice(), area_other: w.areas.indexOf('other') >= 0 ? w.area_other.trim() : '',
@@ -392,7 +393,7 @@
       d.related.forEach(function (x) { rb += '<div class="def def-rel"><p class="def-crit" lang="en">' + esc(x.criterion_en) + '</p><p lang="en">' + esc(x.definition_en) + '</p></div>'; });
       body += det(keyPrefix + ':rel:' + item.id, T('related_defs', { n: d.related.length }), rb, 'defs-more');
     }
-    return det(keyPrefix + ':defs:' + item.id, '<span lang="zh-CN">英文原始定义</span> / <span lang="en">Original English definitions</span>', body, 'defs');
+    return det(keyPrefix + ':defs:' + item.id, T('defs_label', null, true), body, 'defs');
   }
   function itemDetailHTML(item, keyPrefix) {
     var k = 'i:' + item.id;
@@ -484,7 +485,7 @@
     var h = '<div class="step step-info" data-testid="step-info">' + promptBox() +
       '<p class="instr">' + T('intro_overview') + '</p>' +
       '<form class="info-form" id="info-form" autocomplete="on" novalidate><h2>' + T('about_you') + '</h2>' +
-      '<div class="field"><label for="f-name">' + T('f_name', null, true) + ' <span class="req">*</span></label><input id="f-name" data-act="info" name="name" type="text" maxlength="200" autocomplete="name" value="' + esc(w.name) + '" required></div>' +
+      '<div class="field"><label for="f-name">' + T('f_name', null, true) + '</label><input id="f-name" data-act="info" name="nickname" type="text" maxlength="200" autocomplete="nickname" value="' + esc(w.name) + '"></div>' +
       '<div class="field"><label for="f-aff">' + T('f_aff', null, true) + '</label><input id="f-aff" data-act="info" name="affiliation" type="text" maxlength="300" autocomplete="organization" value="' + esc(w.affiliation) + '"></div>' +
       '<fieldset class="field"><legend>' + T('f_areas', null, true) + ' <span class="req">*</span></legend><div class="checks">' + areas + '</div>' +
       (w.areas.indexOf('other') >= 0 ? '<label class="sub-field" for="f-area-other">' + T('f_area_other', null, true) + '</label><input id="f-area-other" data-act="info" name="area_other" type="text" maxlength="300" value="' + esc(w.area_other) + '">' : '') + '</fieldset>' +
@@ -523,52 +524,61 @@
       '<p class="legend">' + T('legend') + '</p></div>' + navBar('', true);
   }
 
-  function itemCard(ctx, id, level) {
-    var r = rc(ctx), rank = r.ranking.indexOf(id) + 1, un = r.unable.indexOf(id) >= 0, e = ent(id);
-    var body = level === 'probe'
-      ? '<div class="item-text"><p class="item-q probe-q">' + cText(e.question_zh, e.question_en, 'q', 'p:' + id) + '</p>' + enToggle('p:' + id) + '</div>'
-      : itemDetailHTML(e, 'step');
-    var stateTxt = rank ? P('rank_n', { n: rank }) : un ? P('unable') : P('not_ranked');
-    return '<div class="icard' + (rank ? ' ranked' : '') + (un ? ' unable' : '') + '" role="listitem" data-testid="icard" data-iid="' + id + '">' +
+  // All ten ranking pages use the same card controls and the same ordering panel.
+  function rankCard(ctx, id) {
+    var top = ctx === 'top', probe = !!PR[id], e = ent(id), r = rc(ctx);
+    var rank = r.ranking.indexOf(id) + 1, un = r.unable.indexOf(id) >= 0;
+    var key = (top ? 'g:' : probe ? 'p:' : 'i:') + id;
+    var title = cText(entZh(id), entEn(id), 'nm', key);
+    var state = rank ? P('rank_n', { n: rank }) : un ? P('unable') : P('not_ranked');
+    var note = '', more = '';
+    if (top) {
+      note = '<span class="gnote">' + cText(e.survey_note_zh, e.survey_note_en, 'nt') + '</span>';
+      more = '<button type="button" class="link-btn" ' + attrsFor('show-group', null, id) + '>' +
+        (UNITS[id].level === 'probe' ? T('three_questions', null, true) : T('sub_items', { n: e.item_ids.length }, true)) + '</button>';
+    } else if (!probe) {
+      note = '<span class="item-q" id="question-' + id + '">' + cText(e.question_zh, e.question_en, 'q', key) + '</span>';
+      more = '<button type="button" class="link-btn" ' + attrsFor('show-item', null, id) + '>' + T('defs_label', null, true) + '</button>';
+    }
+    return '<div class="gcard' + (rank ? ' ranked' : '') + (un ? ' unable' : '') + '" role="listitem" ' +
+      (top ? 'data-testid="gcard" data-gid="' : 'data-testid="icard" data-iid="') + id + '">' +
       '<span class="card-handle" data-drag="' + id + '" data-ctx="' + ctx + '" title="' + esc(P('drag_card')) + '" aria-hidden="true">⠿</span>' +
-      '<button type="button" class="icard-rank" ' + attrsFor('toggle-rank', ctx, id) + ' aria-pressed="' + (rank > 0) + '" aria-label="' + esc(P('rank_card_label', { name: nm(id), state: stateTxt })) + '">' +
-      '<span class="badge' + (rank ? '' : ' empty') + '" aria-hidden="true">' + (rank || '+') + '</span></button>' +
-      '<div class="icard-body" data-act="card-rank" data-ctx="' + ctx + '" data-id="' + id + '">' + body + '</div>' +
-      '<div class="icard-foot"><button type="button" class="chip' + (un ? ' on' : '') + '" ' + attrsFor('toggle-unable', ctx, id) + ' aria-pressed="' + un + '">' + T('unable', null, true) + '</button></div></div>';
+      '<button type="button" class="gcard-main" ' + attrsFor('toggle-rank', ctx, id) + ' aria-pressed="' + !!rank +
+      '" aria-label="' + esc(P('rank_card_label', { name: nm(id), state: state })) + '"' +
+      (!top && !probe ? ' aria-describedby="question-' + id + '"' : '') + '>' +
+      '<span class="badge' + (rank ? '' : ' empty') + '" aria-hidden="true">' + (rank || '+') + '</span>' +
+      '<span class="gname item-name">' + title + '</span>' + note + '</button>' +
+      '<div class="gcard-foot">' + more + enToggle(key) +
+      '<button type="button" class="chip' + (un ? ' on' : '') + '" ' + attrsFor('toggle-unable', ctx, id) + ' aria-pressed="' + un + '">' +
+      T('unable', null, true) + '</button></div></div>';
+  }
+  function rankLayout(ctx) {
+    var ids = rc(ctx).ids;
+    var cards = ids.map(function (id) { return rankCard(ctx, id); }).join('');
+    return '<div class="rank-layout"><div class="grid9' + (ids.length === 2 ? ' grid-pair' : '') +
+      '" role="list" data-testid="grid9">' + cards + '</div>' + orderPanel(ctx) + '</div>';
   }
   function viewGroup(gid) {
     var g = G[gid], u = UNITS[gid], idx = GROUP_IDS.indexOf(gid) + 1;
-    var ctxBox = u.level === 'probe' ? '<div class="probe-context"><div class="pc-label">' + T('probe_context') + '</div>' + itemDetailHTML(IT[u.parent_id], 'step') + '</div>' : '';
-    var cards = S.groups[gid].display_order.map(function (id) { return itemCard(gid, id, u.level); }).join('');
+    var probe = u.level === 'probe';
+    var intro = probe
+      ? '<div class="probe-context"><p class="instr">' + T(gid === 'G08' ? 'focus_known' : 'focus_variant') + '</p>' +
+        '<p>' + T('rank_questions') + '</p><button type="button" class="link-btn" ' + attrsFor('show-item', null, u.parent_id) + '>' + T('defs_label', null, true) + '</button></div>'
+      : '<p class="reminder">' + T('reminder', null, true) + '</p><p class="instr">' + T('group_intro', { n: u.ids.length }) + '</p>';
     var sugg = S.suggestions.filter(function (s) { return s.context === 'group' && s.group_id === gid; });
     var st = rankStatus(gid);
     return '<div class="step step-group" data-testid="step-group" data-gid="' + gid + '">' +
       '<div class="step-head"><div class="kicker">' + T('category_k', { i: idx }, true) + '</div><h2 class="group-title">' + cText(g.name_zh, g.name_en, 'nm', 'g:' + gid) + '</h2>' +
-      '<p class="gnote">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</p>' + enToggle('g:' + gid) + '</div>' +
-      '<p class="reminder">' + T('reminder', null, true) + '</p>' + errorBox() +
-      '<p class="instr">' + (u.level === 'probe' ? T('probe_intro') : T('group_intro', { n: u.ids.length })) + '</p>' +
-      '<p class="how muted small">' + T('how_to') + '</p>' + ctxBox +
-      '<div class="rank-layout"><div class="ilist" role="list">' + cards + '</div>' + orderPanel(gid) + '</div>' +
+      (probe ? '' : '<p class="gnote">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</p>') + enToggle('g:' + gid) + '</div>' +
+      intro + errorBox() + '<p class="how muted small">' + T('how_to') + '</p>' + rankLayout(gid) +
       '<div class="block-sugg"><button type="button" class="btn small" ' + attrsFor('add-sugg', gid, null) + ' data-testid="suggest-group">＋ ' + T('suggest_group', null, true) + '</button>' +
       (sugg.length ? suggestionList(sugg, true) : '') + '</div></div>' + navBar(st[0], st[1]);
   }
   function viewTop() {
-    var t = S.top;
-    var cards = t.display_order.map(function (gid) {
-      var g = G[gid], rank = t.ranking.indexOf(gid) + 1, un = t.unable.indexOf(gid) >= 0;
-      var stateTxt = rank ? P('rank_n', { n: rank }) : un ? P('unable') : P('not_ranked');
-      return '<div class="gcard' + (rank ? ' ranked' : '') + (un ? ' unable' : '') + '" role="listitem" data-testid="gcard" data-gid="' + gid + '">' +
-        '<span class="card-handle" data-drag="' + gid + '" data-ctx="top" title="' + esc(P('drag_card')) + '" aria-hidden="true">⠿</span>' +
-        '<button type="button" class="gcard-main" ' + attrsFor('toggle-rank', 'top', gid) + ' aria-pressed="' + (rank > 0) + '" aria-label="' + esc(P('rank_card_label', { name: nm(gid), state: stateTxt })) + '">' +
-        '<span class="badge' + (rank ? '' : ' empty') + '" aria-hidden="true">' + (rank || '') + '</span>' +
-        '<span class="gname">' + cText(g.name_zh, g.name_en, 'nm', 'g:' + gid) + '</span><span class="gnote">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</span></button>' +
-        '<div class="gcard-foot"><button type="button" class="link-btn" ' + attrsFor('show-group', null, gid) + '>' + T('sub_items', { n: g.item_ids.length }, true) + '</button>' + enToggle('g:' + gid) +
-        '<button type="button" class="chip' + (un ? ' on' : '') + '" ' + attrsFor('toggle-unable', 'top', gid) + ' aria-pressed="' + un + '">' + T('unable', null, true) + '</button></div></div>';
-    }).join('');
     var st = rankStatus('top');
     return '<div class="step step-top" data-testid="step-top"><p class="reminder">' + T('reminder', null, true) + '</p>' +
       '<p class="instr">' + T('top_intro') + '</p><p class="how muted small">' + T('how_to') + '</p>' + errorBox() +
-      '<div class="rank-layout"><div class="grid9" role="list" data-testid="grid9">' + cards + '</div>' + orderPanel('top') + '</div></div>' + navBar(st[0], st[1]);
+      rankLayout('top') + '</div>' + navBar(st[0], st[1]);
   }
   function relText(s) { return s.position_relation && s.position_target ? T('rel_text_' + s.position_relation, { t: nm(s.position_target) }, true) : ''; }
   function suggestionList(list, editable) {
@@ -607,7 +617,7 @@
     }
     var areaTxt = w.areas.map(function (a) { return P('area_' + a); }).join('；') + (w.area_other ? '（' + w.area_other + '）' : '');
     h += '<section class="review-sec"><div class="rs-head"><h3>' + T('r_info') + '</h3>' + editBtn(0) + '</div><dl class="info-dl">' +
-      '<dt>' + T('f_name', null, true) + '</dt><dd data-testid="review-name">' + esc(w.name) + '</dd>' +
+      '<dt>' + T('nickname_display', null, true) + '</dt><dd data-testid="review-name">' + (w.name.trim() ? esc(w.name.trim()) : T('unspecified', null, true)) + '</dd>' +
       (w.affiliation ? '<dt>' + T('f_aff', null, true) + '</dt><dd>' + esc(w.affiliation) + '</dd>' : '') +
       '<dt>' + T('f_areas', null, true) + '</dt><dd>' + esc(areaTxt) + '</dd>' +
       '<dt>' + T('f_stage', null, true) + '</dt><dd>' + (w.stage ? esc(P('stage_' + w.stage)) + (w.stage_other ? '（' + esc(w.stage_other) + '）' : '') : '—') + '</dd>' +
@@ -683,6 +693,8 @@
     var h = '';
     if (m.type === 'privacy') {
       h = modalShell(T('privacy_title', null, true), '<ul class="plain">' + ['privacy_1', 'privacy_2', 'privacy_3', 'privacy_4'].map(function (k) { return '<li>' + T(k) + '</li>'; }).join('') + '</ul>', closeBtn);
+    } else if (m.type === 'item') {
+      h = modalShell(T('defs_label', null, true), itemDetailHTML(IT[m.id], 'single'), closeBtn);
     } else if (m.type === 'group') {
       var g = G[m.id];
       h = modalShell(T('group_modal_title', { g: nm(m.id) }, true), '<p class="gnote-modal">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</p>' +
@@ -788,15 +800,12 @@
     var ctx = el.getAttribute('data-ctx'), id = el.getAttribute('data-id'), msg;
     switch (act) {
       case 'toggle-rank': commit(function () { msg = toggleRank(ctx, id); }); live(msg); break;
-      case 'card-rank':
-        if (ev.target.closest('details, summary, button, a, input, select, textarea')) return;
-        if (window.getSelection && String(window.getSelection()).length) return;
-        commit(function () { msg = toggleRank(ctx, id); }); live(msg); break;
       case 'toggle-unable': commit(function () { msg = toggleUnable(ctx, id); }); live(msg); break;
       case 'move-up': commit(function () { msg = moveRank(ctx, id, -1); }); if (msg) live(msg); break;
       case 'move-down': commit(function () { msg = moveRank(ctx, id, 1); }); if (msg) live(msg); break;
       case 'remove': commit(function () { msg = removeRank(ctx, id); }); live(msg); break;
       case 'toggle-en': ui.showEn[id] = !ui.showEn[id]; render(); if (ui.modal) { renderModal(); restoreFocus(['toggle-en', '', id]); } break;
+      case 'show-item': ui.openDetails['single:defs:' + id] = true; openModal({ type: 'item', id: id }, el); break;
       case 'show-group': openModal({ type: 'group', id: id }, el); break;
       case 'open-ref': openModal({ type: 'ref' }, el); break;
       case 'open-privacy': openModal({ type: 'privacy' }, el); break;
@@ -845,7 +854,7 @@
   });
   document.addEventListener('input', function (ev) {
     var el = ev.target, act = el.getAttribute && el.getAttribute('data-act');
-    if (act === 'info' && S) { S.respondent[el.name] = el.value; save(); refreshNav(); }
+    if (act === 'info' && S) { S.respondent[el.name === 'nickname' ? 'name' : el.name] = el.value; save(); refreshNav(); }
   });
   document.addEventListener('change', function (ev) {
     var el = ev.target, act = el.getAttribute && el.getAttribute('data-act');
@@ -907,8 +916,8 @@
     var h = t.closest('[data-drag]');
     if (h) return { el: h, id: h.getAttribute('data-drag'), ctx: h.getAttribute('data-ctx'), handle: true };
     if (ev.pointerType !== 'mouse') return null;
-    if (t.closest('.row-btns, details, summary, .gcard-foot, .icard-foot, a, input, select, textarea, .en-toggle')) return null;
-    var s = t.closest('.gcard-main, .icard-rank, .icard-body, .order-row');
+    if (t.closest('.row-btns, details, summary, .gcard-foot, a, input, select, textarea, .en-toggle')) return null;
+    var s = t.closest('.gcard-main, .order-row');
     if (!s || !s.getAttribute('data-id')) return null;
     return { el: s, id: s.getAttribute('data-id'), ctx: s.getAttribute('data-ctx'), handle: false };
   }
@@ -930,7 +939,7 @@
     } else {
       if (d.ph.parentNode) d.ph.parentNode.removeChild(d.ph);
       var over = document.elementFromPoint(x, y);
-      over = over && over.closest && over.closest('.grid9, .ilist');
+      over = over && over.closest && over.closest('.grid9');
       if (d.fromRanked && over) d.target = { type: 'remove' };
     }
     d.ghost.classList.toggle('remove', !!(d.target && d.target.type === 'remove'));
@@ -948,7 +957,7 @@
     d.ph = document.createElement('li'); d.ph.className = 'order-placeholder'; d.ph.setAttribute('aria-hidden', 'true');
     var row = document.querySelector('.order-row[data-ctx="' + d.ctx + '"][data-id="' + d.id + '"]'); if (row) row.classList.add('drag-src');
     var card = document.querySelector('[data-act="toggle-rank"][data-ctx="' + d.ctx + '"][data-id="' + d.id + '"]');
-    if (card) (card.closest('.gcard, .icard') || card).classList.add('drag-src');
+    if (card) (card.closest('.gcard') || card).classList.add('drag-src');
     (function scrollLoop() {
       if (!drag || !drag.started) return;
       var m = 70, v = 0;
@@ -1028,7 +1037,7 @@
       render(); resumePending(); return;
     }
     var d = loadDraft();
-    if (d) { S = d; ui.restored = d.step > 0 || !!d.respondent.name; if (S.step > firstIncomplete()) S.step = firstIncomplete(); }
+    if (d) { S = d; ui.restored = d.step > 0 || !!d.guide || !!d.respondent.name || !!d.respondent.areas.length || !!d.respondent.stage; if (S.step > firstIncomplete()) S.step = firstIncomplete(); }
     else S = newState();
     save();
     probe();
