@@ -1,18 +1,17 @@
 {
  "schema": "expert-rubric-survey/bank-public-v1",
  "version": "survey-9x34-v2",
- "wording_version": "zh-20261217-2",
- "generated_at": "2026-12-17T06:40:41+00:00",
+ "generated_at": "2026-12-16T15:52:36+00:00",
  "prompt": {
-  "zh": "一位具备相关背景知识的数学研究者第一次读到论文中的一段证明，假定证明无误，您认为哪些方面最有助于这位读者理解证明？请按重要性从高到低排序，第 1 名最重要",
+  "zh": "设想一位具备相关先修知识的数学研究者，正在第一次阅读一篇结论正确的研究论文，为了让这位读者理解证明，您最看重哪些方面？请按重要性排序，第 1 名最重要",
   "en": "Imagine a mathematician with the relevant background reading a correct research proof for the first time. Which aspects matter most for helping this reader understand the proof? Rank them in order of importance, with 1 as the most important."
  },
  "groups": [
   {
    "id": "G01",
    "name_en": "Problem and scope",
-   "name_zh": "问题的提出与结论的适用范围",
-   "survey_note_zh": "要证明什么？结论在哪些条件下成立？",
+   "name_zh": "问题设定与结论范围",
+   "survey_note_zh": "原题要求证明什么，文中的结论具体断言了什么、适用到什么范围",
    "survey_note_en": "What is asked, and what exactly the result claims.",
    "item_ids": [
     "C01",
@@ -27,7 +26,7 @@
    "id": "G02",
    "name_en": "Proof structure",
    "name_zh": "证明的整体结构",
-   "survey_note_zh": "证明分哪几步？各步如何衔接？",
+   "survey_note_zh": "论证如何分阶段组织，各部分如何衔接",
    "survey_note_en": "How the argument is organised into stages and how they connect.",
    "item_ids": [
     "C07",
@@ -41,8 +40,8 @@
   {
    "id": "G03",
    "name_en": "Definitions and notation",
-   "name_zh": "定义与记号",
-   "survey_note_zh": "文中如何引入和使用数学对象、术语与符号？",
+   "name_zh": "定义、记号与行文",
+   "survey_note_zh": "对象、术语和符号如何引入和使用，指代是否清楚",
    "survey_note_en": "How objects, terms and symbols are introduced and used.",
    "item_ids": [
     "C13",
@@ -54,8 +53,8 @@
   {
    "id": "G04",
    "name_en": "Local reasoning and verification",
-   "name_zh": "逐步推理与验证",
-   "survey_note_zh": "读者能否看懂每一步推理，并自行验证？",
+   "name_zh": "逐步推理与核验",
+   "survey_note_zh": "单个推理步骤能否被跟上和核对",
    "survey_note_en": "Whether individual steps can be followed and checked.",
    "item_ids": [
     "C17",
@@ -69,8 +68,8 @@
   {
    "id": "G05",
    "name_en": "Intuition and examples",
-   "name_zh": "数学直观与例子",
-   "survey_note_zh": "直观解释、例子、图示以及同一问题的不同表述",
+   "name_zh": "直觉与示例",
+   "survey_note_zh": "启发性解释、算例、图表与等价的不同表述",
    "survey_note_en": "Heuristics, examples, figures and alternative formulations.",
    "item_ids": [
     "C23",
@@ -82,8 +81,8 @@
   {
    "id": "G06",
    "name_en": "Checks and limits",
-   "name_zh": "结论的检验与方法的局限",
-   "survey_note_zh": "怎样检验一个论断？方法在哪些情形下不再适用？",
+   "name_zh": "检验与方法局限",
+   "survey_note_zh": "读者如何检验可疑的断言，以及方法在何处不再适用",
    "survey_note_en": "Ways to test claims, and where the method stops applying.",
    "item_ids": [
     "C27",
@@ -94,7 +93,7 @@
    "id": "G07",
    "name_en": "Sources and attribution",
    "name_zh": "文献引用与思想出处",
-   "survey_note_zh": "引用的结果是否准确？方法和思路的出处是否清楚？",
+   "survey_note_zh": "所引文献与定理是否准确，借用的方法和想法是否交代来源",
    "survey_note_en": "Use and accuracy of cited results, and credit for ideas.",
    "item_ids": [
     "C29",
@@ -106,8 +105,8 @@
   {
    "id": "G08",
    "name_en": "Relation to prior results",
-   "name_zh": "与已有结果的关系",
-   "survey_note_zh": "已有结果能推出什么？本文还需证明什么？",
+   "name_zh": "借助已知结果：已解决与待补足",
+   "survey_note_zh": "已知结果已经解决了什么，离本文的目标还差什么",
    "survey_note_en": "How the result relates to what was already known.",
    "item_ids": [
     "X01"
@@ -116,8 +115,8 @@
   {
    "id": "G09",
    "name_en": "Method transfer",
-   "name_zh": "证明方法的推广",
-   "survey_note_zh": "问题的条件改变后，原证明中哪些步骤仍然成立？",
+   "name_zh": "证明方法能否用于变体问题",
+   "survey_note_zh": "条件或情形改变后，原证明的哪些步骤仍然成立、哪些要替换",
    "survey_note_en": "Which parts of the proof method carry over to variants.",
    "item_ids": [
     "X02"
@@ -130,8 +129,8 @@
    "group_id": "G01",
    "name_en": "Objects and setting",
    "question_en": "Does the argument preserve the objects and setting of the original problem through every reduction?",
-   "name_zh": "研究对象与问题设定",
-   "question_zh": "每次归约后，所讨论的对象和问题的基本设定是否仍与原题一致？",
+   "name_zh": "对象与背景空间",
+   "question_zh": "经过每一次归约后，论证是否仍保留原题指定的对象和所处环境？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -169,8 +168,8 @@
    "group_id": "G01",
    "name_en": "Circular reasoning and prohibited inputs",
    "question_en": "Does the construction or reduction presuppose the desired conclusion or use a prohibited input?",
-   "name_zh": "循环论证与前提限制",
-   "question_zh": "构造或归约时，有没有把待证结论当作前提，或用到题目明令禁止使用的条件或结果？",
+   "name_zh": "循环论证与不允许使用的前提",
+   "question_zh": "构造或归约是否预先假定了待证结论，或使用了题目禁止的输入？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -212,8 +211,8 @@
    "group_id": "G01",
    "name_en": "Proved claims and open steps",
    "question_en": "Can the reader distinguish proved claims from outstanding obligations and locate the first unsupported step?",
-   "name_zh": "已证与待证的结论",
-   "question_zh": "读者能否分清哪些结论已经证明、哪些还有待证明，并找出第一处缺乏依据的推理？",
+   "name_zh": "已证结论与待证步骤",
+   "question_zh": "读者能否分清哪些结论已证、哪些仍待证明，并定位第一处缺少依据的步骤？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -247,8 +246,8 @@
    "group_id": "G01",
    "name_en": "Strength of the result",
    "question_en": "Does the stated result capture the strength of the proof, and does any claimed improvement add substantive content?",
-   "name_zh": "结论的强弱",
-   "question_zh": "定理的表述与证明实际得到的结论是否相称？文中所说的改进是否有实质内容？",
+   "name_zh": "结论的强度",
+   "question_zh": "陈述是否反映证明实际达到的强度？声称的改进是否增加了实质内容？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -282,8 +281,8 @@
    "group_id": "G01",
    "name_en": "A self-contained problem statement",
    "question_en": "Can the reader recover the objects, assumptions, conventions, and goal from the stated setup alone?",
-   "name_zh": "问题陈述的完整性",
-   "question_zh": "只读题设，能否弄清研究对象、假设、约定以及要证明的结论？",
+   "name_zh": "问题陈述是否自足",
+   "question_zh": "读者能否仅凭文中的题设还原对象、假设、约定和目标？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -330,7 +329,7 @@
    "name_en": "Accuracy of the abstract",
    "question_en": "Does the abstract concisely and accurately convey the objects, method, result, scope, and limitations on its own?",
    "name_zh": "摘要的准确性",
-   "question_zh": "单看摘要，能否简明、准确地了解研究对象、方法、主要结果、适用范围和局限？",
+   "question_zh": "摘要能否独立、简洁、准确地交代对象、方法、结果、适用范围和局限？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -347,8 +346,8 @@
    "group_id": "G02",
    "name_en": "Proof strategy",
    "question_en": "Can the reader see the strategy before the technical details and understand how each stage prepares for the next?",
-   "name_zh": "证明思路",
-   "question_zh": "在读技术细节之前，读者能否看出证明的总体思路，以及每一步如何为下一步作准备？",
+   "name_zh": "证明策略",
+   "question_zh": "读者能否在进入技术细节前看清策略，理解每个阶段怎样为下一阶段作准备？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -402,8 +401,8 @@
    "group_id": "G02",
    "name_en": "Purpose of an auxiliary choice",
    "question_en": "When an auxiliary object or parameter is introduced, can the reader tell what it will do and how it will work?",
-   "name_zh": "辅助对象与参数的选取",
-   "question_zh": "引入辅助对象或参数时，读者能否看出为什么要引入它，后面又如何使用它？",
+   "name_zh": "辅助对象或参数的用途",
+   "question_zh": "引入辅助对象或参数时，读者能否看出它将起什么作用、如何起作用？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -437,8 +436,8 @@
    "group_id": "G02",
    "name_en": "Dependencies between stages",
    "question_en": "Can the reader identify the main dependencies and explain how each part supplies what the next part needs?",
-   "name_zh": "各步之间的依赖关系",
-   "question_zh": "读者能否指出证明的关键环节各自依赖哪些结果，以及这些结果在后文用在哪里？",
+   "name_zh": "各阶段的依赖关系",
+   "question_zh": "读者能否辨认主要依赖关系，说明每个部分如何为下一部分提供所需条件或结论？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -476,8 +475,8 @@
    "group_id": "G02",
    "name_en": "Grouping claims and proofs",
    "question_en": "Can the reader distinguish definitions, claims, and proofs and readily reuse the lemmas as grouped?",
-   "name_zh": "命题和证明的编排",
-   "question_zh": "文中的定义、命题和证明是否容易区分？引理的划分是否便于后文引用？",
+   "name_zh": "命题与证明的组织",
+   "question_zh": "读者能否分清定义、命题和证明，并按现有的引理划分方便地调用结果？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -515,8 +514,8 @@
    "group_id": "G02",
    "name_en": "Necessary and optional steps",
    "question_en": "Which intermediate results are used, and which technical steps can be omitted while preserving every proof obligation?",
-   "name_zh": "必要步骤与可省略的步骤",
-   "question_zh": "证明实际用到了哪些中间结果？在不影响论证完整性的前提下，哪些技术步骤可以省略？",
+   "name_zh": "必要与可省的步骤",
+   "question_zh": "哪些中间结果用到了？在保留所有证明义务的前提下，哪些技术步骤可以省去？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -551,7 +550,7 @@
    "name_en": "Choice of representation",
    "question_en": "Does the chosen object or representation reveal the structure that yields the desired conclusion?",
    "name_zh": "表示方式的选择",
-   "question_zh": "所选的对象或表示方式，能否让读者看出推出结论所依赖的数学结构？",
+   "question_zh": "所选对象或表示方式是否揭示了导出目标结论所需的结构？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -593,8 +592,8 @@
    "group_id": "G03",
    "name_en": "Definitions at first use",
    "question_en": "At first substantive use, can the reader identify the object's definition, type, domain, and ambient space?",
-   "name_zh": "首次出现的数学对象",
-   "question_zh": "第一次用到某个对象时，读者能否确定它的定义、类型、定义域和所在的空间？",
+   "name_zh": "首次使用时是否给出定义",
+   "question_zh": "第一次实质使用对象时，读者能否确定它的定义、类型、定义域和背景空间？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -641,7 +640,7 @@
    "name_en": "Mathematical terminology",
    "question_en": "Do the terms follow mathematical conventions and help the reader recognize objects and familiar tools?",
    "name_zh": "数学术语",
-   "question_zh": "文中的术语是否符合数学界的通行用法？读者能否据此认出所讨论的对象和熟悉的数学工具？",
+   "question_zh": "术语是否符合数学惯例，能否帮助读者辨认对象和熟悉的工具？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -688,7 +687,7 @@
    "name_en": "Consistent notation",
    "question_en": "Does notation stay consistent, and can the reader recover each symbol's meaning and the operations involving it?",
    "name_zh": "记号的一致性",
-   "question_zh": "记号是否前后一致？读者能否弄清每个符号的含义以及相关运算的定义？",
+   "question_zh": "记号是否前后一致？读者能否找回各符号的含义和涉及这些符号的运算？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -742,8 +741,8 @@
    "group_id": "G03",
    "name_en": "Unambiguous references",
    "question_en": "Do the prose, headings, and internal references unambiguously identify the objects and logical connections?",
-   "name_zh": "指代与文内引用",
-   "question_zh": "从正文、标题和文内引用能否看清所指的对象和各处的逻辑关系？",
+   "name_zh": "指代与内部引用是否明确",
+   "question_zh": "正文、标题和内部引用能否明确指出所指对象和逻辑联系？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -801,8 +800,8 @@
    "group_id": "G04",
    "name_en": "Recovering intermediate steps",
    "question_en": "Can the reader reconstruct key inferences, equalities, abbreviated operations, and intermediate algebra from the stated premises?",
-   "name_zh": "省略的推导",
-   "question_zh": "读者能否从已给出的前提出发，补出关键推理、等式的推导以及略去的代数运算？",
+   "name_zh": "中间步骤能否补出",
+   "question_zh": "读者能否从给定前提还原关键推论、等式、简写的操作和中间代数步骤？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -852,8 +851,8 @@
    "group_id": "G04",
    "name_en": "Amount of detail",
    "question_en": "Which steps can the intended reader supply, which need detail, and how does the text handle familiar results?",
-   "name_zh": "证明的详略",
-   "question_zh": "哪些步骤读者可以自行补出，哪些需要写明？文中如何处理熟知的结果？",
+   "name_zh": "详略安排",
+   "question_zh": "哪些步骤目标读者能自行补出，哪些需要展开？文中怎样处理熟知的结果？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -896,7 +895,7 @@
    "name_en": "Quantifiers and conditions",
    "question_en": "Do choices, uses of assumptions, inductions, and limits respect the required quantifiers and conditions?",
    "name_zh": "量词与适用条件",
-   "question_zh": "选取对象、使用假设、作归纳或取极限时，量词的顺序和作用范围是否正确？所需条件是否满足？",
+   "question_zh": "作出选择、调用假设、使用归纳法或取极限时，是否满足所需的量词和条件？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -966,8 +965,8 @@
    "group_id": "G04",
    "name_en": "Compatibility and edge cases",
    "question_en": "Do constructions agree on overlaps, preserve the next step's prerequisites, and cover boundary and degenerate cases?",
-   "name_zh": "相容性与特殊情形",
-   "question_zh": "各部分的构造在交集上是否一致？下一步所需的条件是否仍成立？是否考虑了边界情形和退化情形？",
+   "name_zh": "相容性与边界情形",
+   "question_zh": "各构造在重叠处是否相容？是否保留下一步的前提，并处理边界和退化情形？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1005,8 +1004,8 @@
    "group_id": "G04",
    "name_en": "Estimates and margins",
    "question_en": "Can the reader trace each term in an estimate and verify that the parameters, orders of magnitude, and margins suffice for the next step?",
-   "name_zh": "估计式与余量",
-   "question_zh": "读者能否看出估计式中每一项的来由，并核实参数的选取、各项的数量级和所留余量是否满足下一步的要求？",
+   "name_zh": "估计与余量",
+   "question_zh": "读者能否追溯估计中各项的来历，并核对参数、数量级和余量是否足以支持下一步？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1032,8 +1031,8 @@
    "group_id": "G04",
    "name_en": "Reproducible computations",
    "question_en": "Can the reader independently verify the computation and determine exactly what it proves?",
-   "name_zh": "计算的复核",
-   "question_zh": "读者能否独立复核计算，并确切说明这项计算证明了什么？",
+   "name_zh": "计算的可复核性",
+   "question_zh": "读者能否独立核验计算，并准确说明计算证明了什么？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1067,8 +1066,8 @@
    "group_id": "G05",
    "name_en": "Intuition for the method",
    "question_en": "Can the reader explain what the quantities represent and why the method might work?",
-   "name_zh": "方法背后的直观",
-   "question_zh": "读者能否解释各个量的意义，以及为什么有理由尝试这种方法？",
+   "name_zh": "方法背后的直觉",
+   "question_zh": "读者能否解释各个量代表什么，以及方法为什么可能奏效？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1106,8 +1105,8 @@
    "group_id": "G05",
    "name_en": "Examples and simplified models",
    "question_en": "Can the reader reproduce the example or simplified model and identify which feature of the general problem it illustrates?",
-   "name_zh": "例子与简化模型",
-   "question_zh": "读者能否自行重现文中的例子或简化模型，并指出它说明了一般情形的哪一特征？",
+   "name_zh": "算例与简化模型",
+   "question_zh": "读者能否复现算例或简化模型，并指出它展示了一般问题的哪个特征？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1145,8 +1144,8 @@
    "group_id": "G05",
    "name_en": "Figures and tables",
    "question_en": "Can the reader use a figure, diagram or table to check positions, maps or a finite set of cases against the text?",
-   "name_zh": "图示与表格",
-   "question_zh": "读者能否借助示意图、映射图或表格，对照正文核实位置关系和映射，或逐一核对有限种情形？",
+   "name_zh": "图与表",
+   "question_zh": "读者能否借助图、关系图或表格，对照正文核查位置关系、映射或有限个情形？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1177,7 +1176,7 @@
    "name_en": "Equivalent formulations",
    "question_en": "Can the reader translate the key operation between formulations and justify each claimed direction under the stated assumptions?",
    "name_zh": "等价表述",
-   "question_zh": "读者能否把关键步骤从一种表述改写为另一种表述？在给定假设下，文中所说的每个推导方向能否逐一证明？",
+   "question_zh": "读者能否在不同表述之间转换关键操作，并在给定假设下论证每个声称成立的方向？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1194,8 +1193,8 @@
    "group_id": "G06",
    "name_en": "Independent checks",
    "question_en": "Can the reader test a questionable claim using an admissible example, a change of scale or a dimensional check?",
-   "name_zh": "独立检验",
-   "question_zh": "对有疑问的论断，读者能否用满足假设的例子、尺度变换或量纲分析加以检验？",
+   "name_zh": "用独立方法检验断言",
+   "question_zh": "读者能否用符合条件的例子、尺度变化或量纲检查来检验可疑的断言？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1233,8 +1232,8 @@
    "group_id": "G06",
    "name_en": "Limits of the method",
    "question_en": "Can the reader explain how a key input affects the conclusion and where the method reaches its limits?",
-   "name_zh": "方法的适用范围",
-   "question_zh": "读者能否说明关键假设或所用结果如何影响结论，以及这种方法在哪些情形下不再适用？",
+   "name_zh": "方法的局限",
+   "question_zh": "读者能否解释关键输入如何影响结论，并指出方法的适用边界？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1264,8 +1263,8 @@
    "group_id": "G07",
    "name_en": "Conflicting versions and conventions",
    "question_en": "Can the reader locate a conflict between versions or conventions and determine whether it changes the conclusion?",
-   "name_zh": "版本与约定的差异",
-   "question_zh": "读者能否找出不同版本或约定之间的矛盾，并判断这些差异是否影响结论？",
+   "name_zh": "不同版本或约定之间的冲突",
+   "question_zh": "读者能否找出不同版本或约定之间的冲突，并判断它是否会改变结论？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1307,8 +1306,8 @@
    "group_id": "G07",
    "name_en": "Accuracy of citations",
    "question_en": "Do the cited work and result exist, and does the text accurately state what the source establishes?",
-   "name_zh": "引用的准确性",
-   "question_zh": "所引文献和结果是否确实存在？文中转述的结论是否与原文一致？",
+   "name_zh": "引文准确性",
+   "question_zh": "引用的文献和结果是否存在？文中是否准确陈述了该来源实际确立的结论？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1354,8 +1353,8 @@
    "group_id": "G07",
    "name_en": "Attribution of ideas",
    "question_en": "Can the reader trace a method or construction to its originators and distinguish resemblance from documented borrowing?",
-   "name_zh": "方法与思想的来源",
-   "question_zh": "读者能否查明方法或构造最早由谁提出，并区分思路相似与有文献依据的借鉴？",
+   "name_zh": "方法与思想的出处",
+   "question_zh": "读者能否将方法或构造追溯到原始贡献者，并区分单纯相似和有据可查的借用？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1385,8 +1384,8 @@
    "group_id": "G07",
    "name_en": "Sources at the point of use",
    "question_en": "Can the reader locate the source at the point of use and distinguish the imported result from the new work?",
-   "name_zh": "引文的位置",
-   "question_zh": "读者在用到某个结果的地方能否找到出处，并分清哪些是已有结果，哪些是本文的新贡献？",
+   "name_zh": "使用处是否标明出处",
+   "question_zh": "读者能否在使用结果的位置找到出处，并分清引入的结果和新增的工作？",
    "probe_ids": [],
    "original_definitions": {
     "primary": [
@@ -1428,8 +1427,8 @@
    "group_id": "G08",
    "name_en": "Relation to a known result",
    "question_en": "What does the earlier result already settle, and what remains to reach the target?",
-   "name_zh": "已有结果与待证命题",
-   "question_zh": "已有结果能证明待证命题的哪一部分？还有哪些部分需要另证？",
+   "name_zh": "已知结果与本文目标的差距",
+   "question_zh": "已有结果解决了什么？离当前目标还差什么？",
    "probe_ids": [
     "X01-P1",
     "X01-P2",
@@ -1454,8 +1453,8 @@
    "group_id": "G09",
    "name_en": "Transfer of a proof method",
    "question_en": "Under a specified change, which step survives, and what must be checked or replaced?",
-   "name_zh": "原证明在新条件下的适用性",
-   "question_zh": "条件改变后，原证明中哪些步骤仍然成立，哪些需要重新验证或另寻证法？",
+   "name_zh": "证明方法在条件变化后是否仍适用",
+   "question_zh": "在指定的条件变化下，哪一步仍然可用？哪些环节需要核查或替换？",
    "probe_ids": [
     "X02-P1",
     "X02-P2",
@@ -1481,37 +1480,37 @@
    "id": "X01-P1",
    "parent_id": "X01",
    "question_en": "What does the earlier result guarantee, and under which conditions?",
-   "question_zh": "已有结果需要哪些假设？在这些假设下能得到什么结论？"
+   "question_zh": "旧结果在什么条件下成立，能推出什么结论？"
   },
   {
    "id": "X01-P2",
    "parent_id": "X01",
    "question_en": "Which condition, range, bound or conclusion changes in the target?",
-   "question_zh": "与已有结果相比，待证命题的假设、适用范围、所给的界或结论有哪些变化？"
+   "question_zh": "当前目标改变了哪个条件、范围或界？"
   },
   {
    "id": "X01-P3",
    "parent_id": "X01",
    "question_en": "What remains to be proved for an affected case, or how does the target reduce to the earlier result if no gap remains?",
-   "question_zh": "哪些情形还需另证？若已有结果足以推出结论，如何将待证命题归约到已有结果？"
+   "question_zh": "这种变化留下哪一步要证？若已经足够，如何归约？"
   },
   {
    "id": "X02-P1",
    "parent_id": "X02",
    "question_en": "Which specific step from the original proof can be tested in the variant?",
-   "question_zh": "在新的情形下，可以尝试沿用原证明中的哪一步？"
+   "question_zh": "原证明中哪一步值得拿到变体中检验？"
   },
   {
    "id": "X02-P2",
    "parent_id": "X02",
    "question_en": "What condition does the step require, and is it still available?",
-   "question_zh": "这一步需要哪些条件？在新的情形下，这些条件是否仍然满足？"
+   "question_zh": "这一步依赖什么条件，变体是否满足？"
   },
   {
    "id": "X02-P3",
    "parent_id": "X02",
    "question_en": "Where does the argument first require a change, or why does the original step still work?",
-   "question_zh": "沿用原来的论证，最先需要改动的是哪一步？若仍可照用，依据是什么？"
+   "question_zh": "沿用到哪里会失效，需调整什么？若能原样沿用，依据是什么？"
   }
  ],
  "blocks": [
