@@ -1,0 +1,909 @@
+/* Expert rubric survey (v2): step-by-step bilingual ranking questionnaire.
+   info -> rank sub-items of each of the 9 categories (one category per step) -> rank the 9 categories
+   -> optional additions -> review & submit. Vanilla JS, no build step, works from file:// too. */
+(function () {
+  'use strict';
+
+  var BANK = window.SURVEY_BANK;
+  var I = window.I18N;
+  var SCHEMA = 'expert-rubric-survey/response-v2';
+  var G = {}, IT = {}, PR = {};
+  BANK.groups.forEach(function (g) { G[g.id] = g; });
+  BANK.items.forEach(function (x) { IT[x.id] = x; });
+  BANK.probes.forEach(function (x) { PR[x.id] = x; });
+  var GROUP_IDS = BANK.groups.map(function (g) { return g.id; });
+  // What is ranked in each category step: its sub-items, or (single-item categories) the item's probes.
+  var UNITS = {};
+  BANK.groups.forEach(function (g) {
+    if (g.item_ids.length >= 2) UNITS[g.id] = { level: 'rubric', ids: g.item_ids.slice(), parent_id: null };
+    else UNITS[g.id] = { level: 'probe', ids: IT[g.item_ids[0]].probe_ids.slice(), parent_id: g.item_ids[0] };
+  });
+  var STEPS = ['info'].concat(GROUP_IDS.map(function (g) { return 'g:' + g; })).concat(['top', 'missing', 'review']);
+  var AREAS = ['algebra', 'number_theory', 'geometry_topology', 'analysis', 'pde', 'probability_statistics',
+    'combinatorics', 'logic_foundations', 'applied_computational', 'other'];
+  var STAGES = ['phd_student', 'postdoc', 'assistant', 'associate', 'full', 'industry', 'other'];
+  var YEARS = ['lt3', '3_10', '10_20', 'gt20'];
+  var KEY_DRAFT = 'ers2:draft:' + BANK.version;
+  var KEY_DONE = 'ers2:submitted:' + BANK.version;
+  var KEY_LOCAL = 'ers2:local-response:';
+  var params = new URLSearchParams(location.search);
+  var CFG = window.SURVEY_CONFIG || {};
+  // One or more collection endpoints (tried in order). '' = the server that serves this page.
+  var ENDPOINTS = (CFG.endpoints && CFG.endpoints.length ? CFG.endpoints : [CFG.endpoint || '']).map(function (e) { return e ? e.replace(/\/?$/, '/') : ''; });
+  var API_BASE = ENDPOINTS[0];
+  function apiURL(p) { return API_BASE + p; }
+
+  var $main = document.getElementById('main');
+  var $top = document.getElementById('topbar');
+  var $status = document.getElementById('statusbar');
+  var $progress = document.getElementById('progress');
+  var $modal = document.getElementById('modal-root');
+  var $live = document.getElementById('live');
+
+  var S = null;
+  var ui = { mode: 'checking', healthPromise: null, restored: false, storageOK: true, done: null, showEn: {},
+    openDetails: {}, modal: null, modalReturn: null, error: '', submitting: false };
+
+  // ------------------------------------------------------------------ utilities
+  function nowISO() { return new Date().toISOString(); }
+  function rndInt(n) { var a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] % n; }
+  function shuffle(arr) {
+    var a = arr.slice();
+    for (var i = a.length - 1; i > 0; i--) { var j = rndInt(i + 1); var t = a[i]; a[i] = a[j]; a[j] = t; }
+    return a;
+  }
+  function uuid() {
+    try { if (crypto.randomUUID) return crypto.randomUUID(); } catch (e) { /* insecure context */ }
+    var b = new Uint8Array(16); crypto.getRandomValues(b);
+    b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+    var h = Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmt(s, vars) { return s.replace(/\{(\w+)\}/g, function (m, k) { return vars && k in vars ? vars[k] : m; }); }
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { ui.storageOK = false; return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { ui.storageOK = false; return false; } }
+  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
+
+  // ------------------------------------------------------------------ language
+  function L() { return S ? S.lang : 'bi'; }
+  function pick(v, which) { return Array.isArray(v) ? v[which === 'zh' ? 0 : 1] : v; }
+  function dual(zh, en, inline) {
+    var l = L();
+    if (l === 'zh') return '<span lang="zh-CN">' + zh + '</span>';
+    if (l === 'en') return '<span lang="en">' + en + '</span>';
+    if (inline) return '<span lang="zh-CN">' + zh + '</span><span class="sep"> / </span><span lang="en">' + en + '</span>';
+    return '<span class="bi"><span class="bi-zh" lang="zh-CN">' + zh + '</span><span class="bi-en" lang="en">' + en + '</span></span>';
+  }
+  function vars2(vars) {
+    var vz = {}, ve = {};
+    Object.keys(vars || {}).forEach(function (k) { vz[k] = esc(pick(vars[k], 'zh')); ve[k] = esc(pick(vars[k], 'en')); });
+    return [vz, ve];
+  }
+  function T(key, vars, inline) {
+    var pair = I[key]; if (!pair) return esc(key);
+    var v = vars2(vars);
+    return dual(fmt(esc(pair[0]), v[0]), fmt(esc(pair[1]), v[1]), inline);
+  }
+  function TJ(parts) {
+    var z = [], e = [];
+    parts.forEach(function (p) { var pair = I[p[0]], v = vars2(p[1]); z.push(fmt(esc(pair[0]), v[0])); e.push(fmt(esc(pair[1]), v[1])); });
+    return dual(z.join(' · '), e.join(' · '), false);
+  }
+  function P(key, vars) {
+    var pair = I[key]; if (!pair) return key;
+    var vz = {}, ve = {};
+    Object.keys(vars || {}).forEach(function (k) { vz[k] = pick(vars[k], 'zh'); ve[k] = pick(vars[k], 'en'); });
+    var z = fmt(pair[0], vz), e = fmt(pair[1], ve), l = L();
+    return l === 'zh' ? z : l === 'en' ? e : z + ' / ' + e;
+  }
+  function ent(id) { return G[id] || IT[id] || PR[id]; }
+  function entZh(id) { var e = ent(id); return e.name_zh || e.question_zh; }
+  function entEn(id) { var e = ent(id); return e.name_en || e.question_en; }
+  function nm(id) { return [entZh(id), entEn(id)]; }
+  function plainName(id) { var l = L(); return l === 'zh' ? entZh(id) : l === 'en' ? entEn(id) : entZh(id) + ' / ' + entEn(id); }
+  function cText(zh, en, cls, key) {
+    var l = L();
+    if (l === 'en') return '<span class="' + cls + ' c-en" lang="en">' + esc(en) + '</span>';
+    if (l === 'bi') return '<span class="' + cls + ' c-zh" lang="zh-CN">' + esc(zh) + '</span><span class="' + cls + ' c-en" lang="en">' + esc(en) + '</span>';
+    var h = '<span class="' + cls + ' c-zh" lang="zh-CN">' + esc(zh) + '</span>';
+    if (key && ui.showEn[key]) h += '<span class="' + cls + ' c-en c-revealed" lang="en">' + esc(en) + '</span>';
+    return h;
+  }
+  function enToggle(key) {
+    if (L() !== 'zh') return '';
+    var on = !!ui.showEn[key];
+    return '<button type="button" class="link-btn en-toggle" data-act="toggle-en" data-id="' + esc(key) + '" aria-pressed="' + on + '">' + (on ? T('hide_en') : T('show_en')) + '</button>';
+  }
+  function shortLabel(id) {
+    var l = L(), z = esc(entZh(id)), e = esc(entEn(id));
+    if (l === 'zh') return '<span lang="zh-CN">' + z + '</span>';
+    if (l === 'en') return '<span lang="en">' + e + '</span>';
+    return '<span lang="zh-CN">' + z + '</span><span class="sub-en" lang="en">' + e + '</span>';
+  }
+  function live(msg) { $live.textContent = ''; setTimeout(function () { $live.textContent = msg; }, 40); }
+
+  // ------------------------------------------------------------------ state
+  function newState() {
+    var lang = params.get('lang');
+    if (['zh', 'en', 'bi'].indexOf(lang) < 0) lang = 'bi';
+    var groups = {};
+    GROUP_IDS.forEach(function (gid) {
+      var u = UNITS[gid];
+      groups[gid] = { level: u.level, parent_id: u.parent_id, display_order: shuffle(u.ids), ranking: [], unable: [], completed_at: null };
+    });
+    return {
+      schema: SCHEMA, response_id: uuid(), bank_version: BANK.version,
+      data_origin: params.get('preview') === '1' ? 'preview' : 'real', mode: null,
+      lang: lang, lang_history: [{ lang: lang, at: nowISO() }], started_at: nowISO(), updated_at: nowISO(),
+      step: 0, max_step: 0, respondent: { name: '', affiliation: '', areas: [], area_other: '', stage: '', stage_other: '', years: '' },
+      groups: groups, top: { display_order: shuffle(GROUP_IDS), ranking: [], unable: [] }, suggestions: []
+    };
+  }
+  function save() { if (!S || ui.done) return; S.updated_at = nowISO(); lsSet(KEY_DRAFT, JSON.stringify(S)); }
+  function commit(fn, msg) { fn(); save(); render(); if (msg) live(msg); }
+  function rc(ctx) {
+    if (ctx === 'top') return { ranking: S.top.ranking, unable: S.top.unable, ids: S.top.display_order };
+    var g = S.groups[ctx];
+    return { ranking: g.ranking, unable: g.unable, ids: g.display_order };
+  }
+  function rankDone(ctx) { var r = rc(ctx); return r.ranking.length + r.unable.length === r.ids.length; }
+  function stepComplete(i) {
+    var s = STEPS[i];
+    if (s === 'info') { var w = S.respondent; return !!(w.name.trim() && w.areas.length && w.stage); }
+    if (s.indexOf('g:') === 0) return rankDone(s.slice(2));
+    if (s === 'top') return rankDone('top');
+    return s === 'missing';
+  }
+  function firstIncomplete() {
+    for (var i = 0; i < STEPS.length - 1; i++) if (!stepComplete(i)) return i;
+    return STEPS.length - 1;
+  }
+  function stepTitle(i, inline) {
+    var s = STEPS[i];
+    if (s === 'info') return T('st_info', null, inline);
+    if (s.indexOf('g:') === 0) { var gid = s.slice(2); return T('st_group', { g: nm(gid) }, inline); }
+    return T({ top: 'st_top', missing: 'st_missing', review: 'st_review' }[s], null, inline);
+  }
+  function stepTitlePlain(i) {
+    var s = STEPS[i];
+    if (s.indexOf('g:') === 0) return P('st_group', { g: nm(s.slice(2)) });
+    return P({ info: 'st_info', top: 'st_top', missing: 'st_missing', review: 'st_review' }[s]);
+  }
+
+  // ------------------------------------------------------------------ ranking operations
+  function toggleRank(ctx, id) {
+    var r = rc(ctx), i = r.ranking.indexOf(id);
+    if (i >= 0) { r.ranking.splice(i, 1); return P('announce_removed', { name: nm(id) }); }
+    var u = r.unable.indexOf(id); if (u >= 0) r.unable.splice(u, 1);
+    r.ranking.push(id);
+    return P('announce_ranked', { name: nm(id), n: r.ranking.length });
+  }
+  function toggleUnable(ctx, id) {
+    var r = rc(ctx), u = r.unable.indexOf(id);
+    if (u >= 0) { r.unable.splice(u, 1); return P('announce_unable_off', { name: nm(id) }); }
+    var i = r.ranking.indexOf(id); if (i >= 0) r.ranking.splice(i, 1);
+    r.unable.push(id);
+    return P('announce_unable', { name: nm(id) });
+  }
+  function moveRank(ctx, id, delta) {
+    var r = rc(ctx), i = r.ranking.indexOf(id), j = i + delta;
+    if (i < 0 || j < 0 || j >= r.ranking.length) return null;
+    r.ranking.splice(i, 1); r.ranking.splice(j, 0, id);
+    return P('announce_moved', { name: nm(id), n: j + 1 });
+  }
+  function removeRank(ctx, id) {
+    var r = rc(ctx), i = r.ranking.indexOf(id);
+    if (i >= 0) r.ranking.splice(i, 1);
+    return P('announce_removed', { name: nm(id) });
+  }
+  function markGroupTime() {
+    var s = STEPS[S.step];
+    if (s.indexOf('g:') === 0 && rankDone(s.slice(2))) S.groups[s.slice(2)].completed_at = nowISO();
+  }
+
+  // ------------------------------------------------------------------ navigation
+  function goStep(i) {
+    if (i < 0 || i >= STEPS.length || i > firstIncomplete()) return;
+    markGroupTime();
+    S.step = i; S.max_step = Math.max(S.max_step || 0, i); ui.error = '';
+    save(); render(); focusMain();
+  }
+  function focusMain() { try { $main.focus({ preventScroll: true }); } catch (e) { $main.focus(); } window.scrollTo(0, 0); }
+
+  // ------------------------------------------------------------------ server / submit
+  function healthOf(base) {
+    var ctl = new AbortController();
+    var t = setTimeout(function () { ctl.abort(); }, 5000);
+    return fetch(base + 'api/health', { cache: 'no-store', signal: ctl.signal })
+      .then(function (r) { clearTimeout(t); return r.json().then(function (j) { return r.ok && j.mode === 'server' && j.bank_version === BANK.version; }); })
+      .catch(function () { return false; });
+  }
+  function checkHealth() {
+    if ((location.protocol === 'file:' && !ENDPOINTS[0]) || params.get('offline') === '1') { ui.mode = 'offline'; return Promise.resolve(); }
+    var i = 0;
+    function tryNext() {
+      if (i >= ENDPOINTS.length) { ui.mode = 'offline'; return Promise.resolve(); }
+      var base = ENDPOINTS[i++];
+      if (!base && location.protocol === 'file:') return tryNext();
+      return healthOf(base).then(function (ok) { if (ok) { API_BASE = base; ui.mode = 'server'; return null; } return tryNext(); });
+    }
+    return tryNext();
+  }
+  function buildResponse(final) {
+    var groups = {};
+    GROUP_IDS.forEach(function (gid) {
+      var g = S.groups[gid];
+      groups[gid] = { level: g.level, parent_id: g.parent_id, display_order: g.display_order.slice(), ranking: g.ranking.slice(), unable: g.unable.slice(), completed_at: g.completed_at };
+    });
+    var w = S.respondent;
+    return {
+      schema: SCHEMA, response_id: S.response_id, bank_version: S.bank_version, data_origin: S.data_origin,
+      mode: ui.mode === 'server' ? 'server' : 'offline', lang: S.lang, lang_history: S.lang_history.slice(),
+      started_at: S.started_at, submitted_at: final ? nowISO() : null, draft_copy: !final,
+      respondent: { name: w.name.trim(), affiliation: w.affiliation.trim(), areas: w.areas.slice(), area_other: w.areas.indexOf('other') >= 0 ? w.area_other.trim() : '',
+        stage: w.stage, stage_other: w.stage === 'other' ? w.stage_other.trim() : '', years: w.years },
+      step_order: STEPS.slice(),
+      groups: groups,
+      top: { display_order: S.top.display_order.slice(), ranking: S.top.ranking.slice(), unable: S.top.unable.slice() },
+      suggestions: S.suggestions.map(function (s) {
+        return { id: s.id, context: s.context, group_id: s.group_id || null, name: s.name, detail: s.detail, group_choice: s.group_choice,
+          new_group_name: s.new_group_name, position_relation: s.position_relation, position_target: s.position_target,
+          created_at: s.created_at, updated_at: s.updated_at || null };
+      })
+    };
+  }
+  function downloadJSON(resp) {
+    var blob = new Blob([JSON.stringify(resp, null, 1)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'survey-response-' + resp.response_id.slice(0, 8) + (resp.draft_copy ? '-draft' : '') + '.json';
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  }
+  function markDone(info) { lsSet(KEY_DONE, JSON.stringify(info)); lsDel(KEY_DRAFT); ui.done = info; ui.submitting = false; render(); focusMain(); }
+  function submit(retried) {
+    if (ui.submitting || firstIncomplete() < STEPS.length - 1) return;
+    var resp = buildResponse(true);
+    ui.submitting = true; ui.error = ''; render();
+    if (ui.mode === 'server') {
+      postResponse(resp, retried);
+      return;
+    }
+    lsSet(KEY_LOCAL + resp.response_id, JSON.stringify(resp));
+    downloadJSON(resp);
+    markDone({ mode: 'offline', response_id: resp.response_id, saved_at: nowISO(), lang: S.lang });
+  }
+  function postResponse(resp, retried) {
+      fetch(apiURL('api/submit'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(resp) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return [r, j]; }); })
+        .then(function (rj) {
+          var r = rj[0], j = rj[1];
+          if (r.ok || (r.status === 409 && j.error === 'duplicate')) {
+            markDone({ mode: 'server', response_id: resp.response_id, received_at: j.received_at, duplicate: r.status === 409, lang: S.lang });
+            return;
+          }
+          ui.submitting = false; ui.error = P('submit_error', { msg: j.detail || ('HTTP ' + r.status) }); render(); live(ui.error);
+        })
+        .catch(function () {
+          if (!retried && ENDPOINTS.length > 1) {      // network failure: look for another reachable endpoint and retry once
+            checkHealth().then(function () {
+              if (ui.mode === 'server') postResponse(resp, true);
+              else { ui.submitting = false; ui.error = P('submit_error', { msg: I.err_network }); render(); live(ui.error); }
+            });
+            return;
+          }
+          ui.submitting = false; ui.error = P('submit_error', { msg: I.err_network }); render(); live(ui.error);
+        });
+  }
+
+  // ------------------------------------------------------------------ rendering helpers
+  function attrsFor(act, ctx, id) {
+    return 'data-act="' + act + '"' + (ctx ? ' data-ctx="' + esc(ctx) + '"' : '') + (id ? ' data-id="' + esc(id) + '"' : '');
+  }
+  function det(key, summaryHTML, bodyHTML, cls) {
+    return '<details class="' + (cls || '') + '" data-key="' + esc(key) + '"' + (ui.openDetails[key] ? ' open' : '') + '><summary>' + summaryHTML + '</summary>' + bodyHTML + '</details>';
+  }
+  function defsHTML(item, keyPrefix) {
+    var d = item.original_definitions;
+    var body = '<p class="defs-note">' + T('orig_note') + '</p>' +
+      '<div class="def def-project"><div class="def-label">' + T('item_q_label') + '</div><p lang="en">' + esc(item.question_en) + '</p></div>';
+    d.primary.forEach(function (x, i) {
+      body += '<div class="def"><div class="def-label">' + (d.primary.length > 1 ? T('orig_def_label', { n: i + 1 }) : T('orig_def_single')) + '</div>' +
+        '<p class="def-crit" lang="en">' + esc(x.criterion_en) + '</p><p lang="en">' + esc(x.definition_en) + '</p></div>';
+    });
+    if (d.related.length) {
+      var rb = '';
+      d.related.forEach(function (x) { rb += '<div class="def def-rel"><p class="def-crit" lang="en">' + esc(x.criterion_en) + '</p><p lang="en">' + esc(x.definition_en) + '</p></div>'; });
+      body += det(keyPrefix + ':rel:' + item.id, T('related_defs', { n: d.related.length }), rb, 'defs-more');
+    }
+    return det(keyPrefix + ':defs:' + item.id, '<span lang="zh-CN">英文原始定义</span> / <span lang="en">Original English definitions</span>', body, 'defs');
+  }
+  function itemDetailHTML(item, keyPrefix) {
+    var k = 'i:' + item.id;
+    return '<div class="item-text"><h4 class="item-name">' + cText(item.name_zh, item.name_en, 'nm', k) + '</h4>' +
+      '<p class="item-q">' + cText(item.question_zh, item.question_en, 'q', k) + '</p>' + enToggle(k) + defsHTML(item, keyPrefix) + '</div>';
+  }
+  function orderPanel(ctx) {
+    var r = rc(ctx);
+    var h = '<aside class="order-panel" data-ctx="' + esc(ctx) + '" data-testid="order-panel" aria-labelledby="ord-h-' + esc(ctx) + '"><h3 id="ord-h-' + esc(ctx) + '">' + T('your_ranking') + '</h3><ol class="order-list" data-ctx="' + esc(ctx) + '">';
+    r.ranking.forEach(function (id, i) {
+      var name = plainName(id);
+      h += '<li class="order-row" tabindex="0" ' + attrsFor('row', ctx, id) + ' aria-label="' + esc(P('rank_n', { n: i + 1 }) + ': ' + name) + '">' +
+        '<span class="drag-handle" data-drag="' + esc(id) + '" data-ctx="' + esc(ctx) + '" title="' + esc(P('drag')) + '" aria-hidden="true">⠿</span>' +
+        '<span class="pos">' + (i + 1) + '</span><span class="oname">' + shortLabel(id) + '</span><span class="row-btns">' +
+        '<button type="button" class="icon-btn" ' + attrsFor('move-up', ctx, id) + (i === 0 ? ' disabled' : '') + ' aria-label="' + esc(P('move_up') + ': ' + name) + '">↑</button>' +
+        '<button type="button" class="icon-btn" ' + attrsFor('move-down', ctx, id) + (i === r.ranking.length - 1 ? ' disabled' : '') + ' aria-label="' + esc(P('move_down') + ': ' + name) + '">↓</button>' +
+        '<button type="button" class="icon-btn" ' + attrsFor('remove', ctx, id) + ' aria-label="' + esc(P('remove') + ': ' + name) + '">✕</button></span></li>';
+    });
+    for (var k = r.ranking.length; k < r.ids.length - r.unable.length; k++) {
+      h += '<li class="order-slot" aria-hidden="true"><span class="pos">' + (k + 1) + '</span><span class="slot-txt">' + T('slot_hint', null, true) + '</span></li>';
+    }
+    h += '</ol>';
+    if (!r.ranking.length) h += '<p class="sr-only">' + T('order_empty') + '</p>';
+    if (r.unable.length) h += '<p class="order-unable">' + T('unable_list') + ' ' + r.unable.map(shortLabel).join('；') + '</p>';
+    return h + '<p class="order-hint">' + T('order_hint') + '</p></aside>';
+  }
+  function promptBox() {
+    var l = L(), p = BANK.prompt, h = '';
+    if (l !== 'en') h += '<p lang="zh-CN">' + esc(p.zh) + '</p>';
+    if (l !== 'zh') h += '<p lang="en">' + esc(p.en) + '</p>';
+    return '<section class="prompt-box" data-testid="prompt">' + h + '</section>';
+  }
+  function navBar(statusHTML, ok) {
+    var i = S.step, last = i === STEPS.length - 1;
+    var next = last ? '' : '<button type="button" class="btn primary" data-act="next" data-testid="next"' + (stepComplete(i) ? '' : ' disabled') + '>' + T('next', null, true) + ' →</button>';
+    var prev = i > 0 ? '<button type="button" class="btn" data-act="prev" data-testid="prev">← ' + T('prev', null, true) + '</button>' : '';
+    var sub = last ? submitButton() : '';
+    return '<div class="actionbar"><div class="ab-inner"><div class="ab-status' + (ok ? ' ok' : '') + '" data-testid="ab-status">' + (statusHTML || '') + '</div><div class="ab-btns">' + prev + next + sub + '</div></div></div>';
+  }
+  function errorBox() { return ui.error ? '<div class="alert alert-error" role="alert">' + esc(ui.error) + '</div>' : ''; }
+  function rankStatus(ctx) {
+    var r = rc(ctx), m = r.ids.length - r.unable.length, ok = rankDone(ctx);
+    return [TJ([['status_rank', { n: r.ranking.length, m: m }], [ok ? 'ready_step' : 'need_all']]), ok];
+  }
+
+  // ------------------------------------------------------------------ chrome
+  function renderHeader() {
+    var langs = [['zh', '中文'], ['bi', '中英对照'], ['en', 'English']];
+    var radios = langs.map(function (x) {
+      return '<label class="lang-opt' + (L() === x[0] ? ' on' : '') + '"><input type="radio" name="lang" value="' + x[0] + '" data-act="lang" data-id="' + x[0] + '"' + (L() === x[0] ? ' checked' : '') +
+        '><span' + (x[0] === 'en' ? ' lang="en"' : ' lang="zh-CN"') + '>' + x[1] + '</span></label>';
+    }).join('');
+    $top.innerHTML = '<div class="tb-inner"><div class="tb-title"><h1>' + T('title') + '</h1><p class="tb-sub">' + T('subtitle', null, true) + '</p></div>' +
+      '<div class="tb-tools"><fieldset class="langsw"><legend class="sr-only">' + esc(P('lang_label')) + '</legend>' + radios + '</fieldset>' +
+      '<button type="button" class="link-btn" data-act="open-ref"><span class="long">' + T('reference_btn', null, true) + '</span><span class="short">' + T('reference_btn_short', null, true) + '</span></button>' +
+      '<button type="button" class="link-btn" data-act="open-privacy">' + T('privacy_btn', null, true) + '</button></div></div>';
+    document.querySelector('.skip-link').innerHTML = T('skip_link', null, true);
+  }
+  function renderStatus() {
+    if (ui.done) { $status.innerHTML = ''; return; }
+    var parts = [], m = ui.mode === 'checking' ? 'mode_checking' : ui.mode === 'server' ? 'mode_server' : 'mode_offline';
+    parts.push('<span class="mode mode-' + ui.mode + '" data-testid="mode"><span class="long">' + T(m, null, true) + '</span><span class="short">' + T(m + '_short', null, true) + '</span></span>');
+    if (S && S.data_origin === 'preview') parts.push('<span class="mode mode-preview"><span class="long">' + T('mode_preview', null, true) + '</span><span class="short">' + T('mode_preview_short', null, true) + '</span></span>');
+    if (!ui.storageOK) parts.push('<span class="warn">' + T('storage_unavailable', null, true) + '</span>');
+    if (ui.restored) parts.push('<span class="restored">' + T('draft_restored', null, true) + ' <button type="button" class="link-btn" data-act="start-over">' + T('start_over', null, true) + '</button></span>');
+    $status.innerHTML = '<div class="sb-inner">' + parts.join('') + '</div>';
+  }
+  function renderProgress() {
+    if (ui.done || !S) { $progress.innerHTML = ''; return; }
+    var reach = firstIncomplete(), n = STEPS.length - 1;   // step 0 (about you) is preparation, not counted
+    var segs = STEPS.map(function (s, i) {
+      var cls = (i === S.step ? 'cur' : '') + (stepComplete(i) && i <= (S.max_step || 0) ? ' seg-done' : '') + (i <= reach ? '' : ' locked');
+      return '<li class="' + cls + (i === 0 ? ' seg-prep' : '') + '"><button type="button" ' + attrsFor('goto', null, String(i)) + (i === S.step ? ' aria-current="step"' : '') + (i <= reach && i !== S.step ? '' : ' disabled') +
+        ' title="' + esc(i + '. ' + stepTitlePlain(i)) + '" aria-label="' + esc(i + '. ' + stepTitlePlain(i)) + '"><span>' + i + '</span></button></li>';
+    }).join('');
+    $progress.innerHTML = '<div class="stepper" data-testid="stepper"><div class="stepper-head"><span class="step-count" data-testid="step-count">' + T('step_of', { k: S.step, n: n }, true) + '</span>' +
+      '<span class="step-title">' + stepTitle(S.step, true) + '</span></div><ol class="segments" aria-label="' + esc(P('progress_label')) + '">' + segs + '</ol></div>';
+  }
+
+  // ------------------------------------------------------------------ views
+  function opt(prefix, v, sel) { return '<option value="' + v + '"' + (sel === v ? ' selected' : '') + '>' + esc(P(prefix + v)) + '</option>'; }
+  function viewInfo() {
+    var w = S.respondent, ok = stepComplete(0);
+    var areas = AREAS.map(function (a) {
+      return '<label class="check"><input type="checkbox" id="area-' + a + '" data-act="info-area" value="' + a + '"' + (w.areas.indexOf(a) >= 0 ? ' checked' : '') + '> ' + T('area_' + a, null, true) + '</label>';
+    }).join('');
+    var h = '<div class="step step-info" data-testid="step-info">' + promptBox() +
+      '<p class="instr">' + T('intro_overview', { n: STEPS.length - 1 }) + '</p>' +
+      '<p class="legend">' + T('legend') + '</p>' +
+      '<form class="info-form" id="info-form" autocomplete="on" novalidate><h2>' + T('about_you') + '</h2>' +
+      '<div class="field"><label for="f-name">' + T('f_name', null, true) + ' <span class="req">*</span></label><input id="f-name" data-act="info" name="name" type="text" maxlength="200" autocomplete="name" value="' + esc(w.name) + '" required></div>' +
+      '<div class="field"><label for="f-aff">' + T('f_aff', null, true) + '</label><input id="f-aff" data-act="info" name="affiliation" type="text" maxlength="300" autocomplete="organization" value="' + esc(w.affiliation) + '"></div>' +
+      '<fieldset class="field"><legend>' + T('f_areas', null, true) + ' <span class="req">*</span></legend><div class="checks">' + areas + '</div>' +
+      (w.areas.indexOf('other') >= 0 ? '<label class="sub-field" for="f-area-other">' + T('f_area_other', null, true) + '</label><input id="f-area-other" data-act="info" name="area_other" type="text" maxlength="300" value="' + esc(w.area_other) + '">' : '') + '</fieldset>' +
+      '<div class="field"><label for="f-stage">' + T('f_stage', null, true) + ' <span class="req">*</span></label><select id="f-stage" data-act="info-select" name="stage"><option value="">' + esc(P('f_choose')) + '</option>' +
+      STAGES.map(function (s) { return opt('stage_', s, w.stage); }).join('') + '</select>' +
+      (w.stage === 'other' ? '<input id="f-stage-other" class="sub-input" data-act="info" name="stage_other" type="text" maxlength="300" placeholder="' + esc(P('f_stage_other')) + '" value="' + esc(w.stage_other) + '">' : '') + '</div>' +
+      '<div class="field"><label for="f-years">' + T('f_years', null, true) + '</label><select id="f-years" data-act="info-select" name="years"><option value="">' + esc(P('f_choose')) + '</option>' +
+      YEARS.map(function (y) { return opt('years_', y, w.years); }).join('') + '</select></div></form>' +
+      '<p class="privacy-line">' + T('privacy_short') + ' <button type="button" class="link-btn" data-act="open-privacy">' + T('details', null, true) + '</button></p></div>';
+    return h + navBar(ok ? T('info_ready') : T('info_missing'), ok);
+  }
+
+  function itemCard(ctx, id, level) {
+    var r = rc(ctx), rank = r.ranking.indexOf(id) + 1, un = r.unable.indexOf(id) >= 0, e = ent(id);
+    var body = level === 'probe'
+      ? '<div class="item-text"><p class="item-q probe-q">' + cText(e.question_zh, e.question_en, 'q', 'p:' + id) + '</p>' + enToggle('p:' + id) + '</div>'
+      : itemDetailHTML(e, 'step');
+    var stateTxt = rank ? P('rank_n', { n: rank }) : un ? P('unable') : P('not_ranked');
+    return '<div class="icard' + (rank ? ' ranked' : '') + (un ? ' unable' : '') + '" role="listitem" data-testid="icard" data-iid="' + id + '">' +
+      '<span class="card-handle" data-drag="' + id + '" data-ctx="' + ctx + '" title="' + esc(P('drag_card')) + '" aria-hidden="true">⠿</span>' +
+      '<button type="button" class="icard-rank" ' + attrsFor('toggle-rank', ctx, id) + ' aria-pressed="' + (rank > 0) + '" aria-label="' + esc(P('rank_card_label', { name: nm(id), state: stateTxt })) + '">' +
+      '<span class="badge' + (rank ? '' : ' empty') + '" aria-hidden="true">' + (rank || '+') + '</span></button>' +
+      '<div class="icard-body" data-act="card-rank" data-ctx="' + ctx + '" data-id="' + id + '">' + body + '</div>' +
+      '<div class="icard-foot"><button type="button" class="chip' + (un ? ' on' : '') + '" ' + attrsFor('toggle-unable', ctx, id) + ' aria-pressed="' + un + '">' + T('unable', null, true) + '</button></div></div>';
+  }
+  function viewGroup(gid) {
+    var g = G[gid], u = UNITS[gid], idx = GROUP_IDS.indexOf(gid) + 1;
+    var ctxBox = u.level === 'probe' ? '<div class="probe-context"><div class="pc-label">' + T('probe_context') + '</div>' + itemDetailHTML(IT[u.parent_id], 'step') + '</div>' : '';
+    var cards = S.groups[gid].display_order.map(function (id) { return itemCard(gid, id, u.level); }).join('');
+    var sugg = S.suggestions.filter(function (s) { return s.context === 'group' && s.group_id === gid; });
+    var st = rankStatus(gid);
+    return '<div class="step step-group" data-testid="step-group" data-gid="' + gid + '">' +
+      '<div class="step-head"><div class="kicker">' + T('category_k', { i: idx }, true) + '</div><h2 class="group-title">' + cText(g.name_zh, g.name_en, 'nm', 'g:' + gid) + '</h2>' +
+      '<p class="gnote">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</p>' + enToggle('g:' + gid) + '</div>' +
+      '<p class="reminder">' + T('reminder', null, true) + '</p>' + errorBox() +
+      '<p class="instr">' + (u.level === 'probe' ? T('probe_intro') : T('group_intro', { n: u.ids.length })) + '</p>' +
+      '<p class="how muted small">' + T('how_to') + '</p>' + ctxBox +
+      '<div class="rank-layout"><div class="ilist" role="list">' + cards + '</div>' + orderPanel(gid) + '</div>' +
+      '<div class="block-sugg"><button type="button" class="btn small" ' + attrsFor('add-sugg', gid, null) + ' data-testid="suggest-group">＋ ' + T('suggest_group', null, true) + '</button>' +
+      (sugg.length ? suggestionList(sugg, true) : '') + '</div></div>' + navBar(st[0], st[1]);
+  }
+  function viewTop() {
+    var t = S.top;
+    var cards = t.display_order.map(function (gid) {
+      var g = G[gid], rank = t.ranking.indexOf(gid) + 1, un = t.unable.indexOf(gid) >= 0;
+      var stateTxt = rank ? P('rank_n', { n: rank }) : un ? P('unable') : P('not_ranked');
+      return '<div class="gcard' + (rank ? ' ranked' : '') + (un ? ' unable' : '') + '" role="listitem" data-testid="gcard" data-gid="' + gid + '">' +
+        '<span class="card-handle" data-drag="' + gid + '" data-ctx="top" title="' + esc(P('drag_card')) + '" aria-hidden="true">⠿</span>' +
+        '<button type="button" class="gcard-main" ' + attrsFor('toggle-rank', 'top', gid) + ' aria-pressed="' + (rank > 0) + '" aria-label="' + esc(P('rank_card_label', { name: nm(gid), state: stateTxt })) + '">' +
+        '<span class="badge' + (rank ? '' : ' empty') + '" aria-hidden="true">' + (rank || '') + '</span>' +
+        '<span class="gname">' + cText(g.name_zh, g.name_en, 'nm', 'g:' + gid) + '</span><span class="gnote">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</span></button>' +
+        '<div class="gcard-foot"><button type="button" class="link-btn" ' + attrsFor('show-group', null, gid) + '>' + T('sub_items', { n: g.item_ids.length }, true) + '</button>' + enToggle('g:' + gid) +
+        '<button type="button" class="chip' + (un ? ' on' : '') + '" ' + attrsFor('toggle-unable', 'top', gid) + ' aria-pressed="' + un + '">' + T('unable', null, true) + '</button></div></div>';
+    }).join('');
+    var st = rankStatus('top');
+    return '<div class="step step-top" data-testid="step-top"><p class="reminder">' + T('reminder', null, true) + '</p>' +
+      '<p class="instr">' + T('top_intro') + '</p><p class="how muted small">' + T('how_to') + '</p>' + errorBox() +
+      '<div class="rank-layout"><div class="grid9" role="list" data-testid="grid9">' + cards + '</div>' + orderPanel('top') + '</div></div>' + navBar(st[0], st[1]);
+  }
+  function relText(s) { return s.position_relation && s.position_target ? T('rel_text_' + s.position_relation, { t: nm(s.position_target) }, true) : ''; }
+  function suggestionList(list, editable) {
+    if (!list.length) return '<p class="muted">' + T('none_yet') + '</p>';
+    return '<ul class="sugg-list">' + list.map(function (s) {
+      var grp = s.group_choice === 'new' ? T('new_category', { t: s.new_group_name || '—' }, true)
+        : s.group_choice ? cText(G[s.group_choice].name_zh, G[s.group_choice].name_en, 'nm') : T('sugg_group_unsure', null, true);
+      var ctx = s.context === 'group' ? T('sugg_from_group', { g: nm(s.group_id) }, true) : T('sugg_from_final', null, true);
+      return '<li class="sugg" data-testid="sugg"><div class="sugg-name">' + esc(s.name) + '</div>' + (s.detail ? '<div class="sugg-detail">' + esc(s.detail) + '</div>' : '') +
+        '<div class="sugg-meta">' + grp + (relText(s) ? ' · ' + relText(s) : '') + ' · <span class="muted">' + ctx + '</span></div>' +
+        (editable ? '<div class="sugg-btns"><button type="button" class="link-btn" ' + attrsFor('edit-sugg', null, s.id) + '>' + T('edit', null, true) + '</button>' +
+          '<button type="button" class="link-btn danger" ' + attrsFor('del-sugg', null, s.id) + '>' + T('sugg_delete', null, true) + '</button></div>' : '') + '</li>';
+    }).join('') + '</ul>';
+  }
+  function viewMissing() {
+    return '<div class="step step-missing" data-testid="step-missing"><h2>' + T('missing_title') + '</h2><p>' + T('missing_text') + '</p>' +
+      '<button type="button" class="btn" ' + attrsFor('add-sugg', 'final', null) + ' data-testid="add-final-sugg">＋ ' + T('add_suggestion', null, true) + '</button>' +
+      '<h3>' + T('suggestions_so_far') + '</h3>' + suggestionList(S.suggestions, true) + '</div>' + navBar('', true);
+  }
+  function submitButton() {
+    var ready = firstIncomplete() === STEPS.length - 1;
+    return '<button type="button" class="btn primary" data-act="submit" data-testid="submit"' + (ui.submitting || !ready || ui.mode === 'checking' ? ' disabled' : '') + '>' +
+      (ui.submitting ? T('submitting', null, true) : ui.mode === 'server' ? T('submit_server', null, true) : T('submit_offline', null, true)) + '</button>';
+  }
+  function editBtn(stepIndex) { return '<button type="button" class="link-btn" ' + attrsFor('goto', null, String(stepIndex)) + '>' + T('edit', null, true) + '</button>'; }
+  function rankedList(r) {
+    return '<ol class="mini-rank">' + r.ranking.map(function (id) { return '<li>' + shortLabel(id) + '</li>'; }).join('') + '</ol>' +
+      (r.unable.length ? '<p class="muted small">' + T('unable_list', null, true) + ' ' + r.unable.map(shortLabel).join('；') + '</p>' : '');
+  }
+  function viewReview() {
+    var w = S.respondent, h = '';
+    var incomplete = [];
+    for (var i = 0; i < STEPS.length - 1; i++) if (!stepComplete(i)) incomplete.push(i);
+    if (incomplete.length) {
+      h += '<div class="alert alert-error">' + T('review_incomplete', { s: incomplete.map(function (i) { return String(i); }).join('、') }) + '</div>';
+    }
+    var areaTxt = w.areas.map(function (a) { return P('area_' + a); }).join('；') + (w.area_other ? '（' + w.area_other + '）' : '');
+    h += '<section class="review-sec"><div class="rs-head"><h3>' + T('r_info') + '</h3>' + editBtn(0) + '</div><dl class="info-dl">' +
+      '<dt>' + T('f_name', null, true) + '</dt><dd data-testid="review-name">' + esc(w.name) + '</dd>' +
+      (w.affiliation ? '<dt>' + T('f_aff', null, true) + '</dt><dd>' + esc(w.affiliation) + '</dd>' : '') +
+      '<dt>' + T('f_areas', null, true) + '</dt><dd>' + esc(areaTxt) + '</dd>' +
+      '<dt>' + T('f_stage', null, true) + '</dt><dd>' + (w.stage ? esc(P('stage_' + w.stage)) + (w.stage_other ? '（' + esc(w.stage_other) + '）' : '') : '—') + '</dd>' +
+      (w.years ? '<dt>' + T('f_years', null, true) + '</dt><dd>' + esc(P('years_' + w.years)) + '</dd>' : '') + '</dl></section>';
+    h += '<section class="review-sec"><h3>' + T('r_groups') + '</h3><div class="review-groups">' + GROUP_IDS.map(function (gid, k) {
+      return '<div class="rg"><div class="rs-head"><h4>' + (k + 1) + '. ' + cText(G[gid].name_zh, G[gid].name_en, 'nm') + '</h4>' + editBtn(k + 1) + '</div>' + rankedList(rc(gid)) + '</div>';
+    }).join('') + '</div></section>';
+    h += '<section class="review-sec"><div class="rs-head"><h3>' + T('r_top') + '</h3>' + editBtn(STEPS.indexOf('top')) + '</div><div data-testid="review-top">' + rankedList(rc('top')) + '</div></section>';
+    h += '<section class="review-sec"><div class="rs-head"><h3>' + T('r_sugg') + '</h3>' + editBtn(STEPS.indexOf('missing')) + '</div>' + suggestionList(S.suggestions, false) + '</section>';
+    var server = ui.mode === 'server';
+    h += '<div class="alert ' + (server ? 'alert-info' : 'alert-warn') + '" data-testid="dest">' + (server ? T('dest_server') : T('dest_offline')) + '</div>' +
+      '<p><button type="button" class="link-btn" data-act="download-draft">' + T('download_json', null, true) + '</button></p>';
+    return '<div class="step step-review" data-testid="step-review"><h2>' + T('review_title') + '</h2><p>' + T('review_text') + '</p>' + errorBox() + h + '</div>' + navBar('', true);
+  }
+  function viewDone() {
+    var d = ui.done, code = (d.response_id || '').slice(0, 8).toUpperCase(), h;
+    if (d.mode === 'server') {
+      h = '<div class="done done-server" data-testid="done-server"><h2>' + T('done_server_title') + '</h2><p>' + T('done_server_text', { code: code }) + '</p>' +
+        (d.duplicate ? '<p class="muted">' + T('done_dup_text') + '</p>' : '') + '</div>';
+    } else {
+      var where = location.protocol === 'file:' ? 'file://' + decodeURIComponent(location.pathname) : location.origin;
+      h = '<div class="done done-offline alert-warn" data-testid="done-offline"><h2>' + T('done_offline_title') + '</h2><p>' + T('done_offline_text', { where: where }) + '</p>' +
+        '<p><button type="button" class="btn primary" data-act="download-local">' + T('download_json', null, true) + '</button></p></div>';
+    }
+    return '<div class="step">' + h + '<p class="new-resp"><button type="button" class="link-btn" data-act="new-response">' + T('new_response', null, true) + '</button></p></div>';
+  }
+
+  // ------------------------------------------------------------------ modals
+  function groupOptions(sel) {
+    return '<option value=""' + (sel === '' ? ' selected' : '') + '>' + esc(P('sugg_group_unsure')) + '</option>' +
+      GROUP_IDS.map(function (g) { return '<option value="' + g + '"' + (sel === g ? ' selected' : '') + '>' + esc(plainName(g)) + '</option>'; }).join('') +
+      '<option value="new"' + (sel === 'new' ? ' selected' : '') + '>' + esc(P('sugg_group_new')) + '</option>';
+  }
+  function targetOptions(d) {
+    var h = '<option value="">' + esc(P('sugg_target_pick')) + '</option><optgroup label="' + esc(P('opt_categories')) + '">' +
+      GROUP_IDS.map(function (g) { return '<option value="' + g + '"' + (d.position_target === g ? ' selected' : '') + '>' + esc(plainName(g)) + '</option>'; }).join('') + '</optgroup>';
+    var gid = G[d.group_choice] ? d.group_choice : d.group_id;
+    if (gid) {
+      var ids = G[gid].item_ids.concat(UNITS[gid].level === 'probe' ? UNITS[gid].ids : []);
+      h += '<optgroup label="' + esc(P('opt_items_of', { g: nm(gid) })) + '">' + ids.map(function (id) {
+        return '<option value="' + id + '"' + (d.position_target === id ? ' selected' : '') + '>' + esc(plainName(id)) + '</option>';
+      }).join('') + '</optgroup>';
+    }
+    return h;
+  }
+  function modalShell(titleHTML, bodyHTML, footHTML) {
+    return '<div class="modal-backdrop" data-act="modal-backdrop"></div><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">' +
+      '<div class="modal-head"><h2 id="modal-title">' + titleHTML + '</h2><button type="button" class="icon-btn" data-act="close-modal" aria-label="' + esc(P('close')) + '">✕</button></div>' +
+      '<div class="modal-body">' + bodyHTML + '</div>' + (footHTML ? '<div class="modal-foot">' + footHTML + '</div>' : '') + '</div>';
+  }
+  function probesHTML(it) {
+    if (!it.probe_ids.length) return '';
+    return '<div class="probes"><div class="pc-label">' + T('diagnostic_questions') + '</div><ul>' + it.probe_ids.map(function (pid) {
+      return '<li>' + cText(PR[pid].question_zh, PR[pid].question_en, 'q', 'p:' + pid) + enToggle('p:' + pid) + '</li>';
+    }).join('') + '</ul></div>';
+  }
+  function renderModal() {
+    var m = ui.modal, closeBtn = '<button type="button" class="btn" data-act="close-modal">' + T('close', null, true) + '</button>';
+    if (!m) { $modal.innerHTML = ''; document.body.classList.remove('modal-open'); return; }
+    document.body.classList.add('modal-open');
+    var h = '';
+    if (m.type === 'privacy') {
+      h = modalShell(T('privacy_title', null, true), '<ul class="plain">' + ['privacy_1', 'privacy_2', 'privacy_3', 'privacy_4'].map(function (k) { return '<li>' + T(k) + '</li>'; }).join('') + '</ul>', closeBtn);
+    } else if (m.type === 'group') {
+      var g = G[m.id];
+      h = modalShell(T('group_modal_title', { g: nm(m.id) }, true), '<p class="gnote-modal">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</p>' +
+        g.item_ids.map(function (id) { return '<div class="ref-item">' + itemDetailHTML(IT[id], 'gm') + probesHTML(IT[id]) + '</div>'; }).join(''), closeBtn);
+    } else if (m.type === 'ref') {
+      h = modalShell(T('ref_title', null, true), '<p class="legend">' + T('legend') + '</p>' + BANK.groups.map(function (g) {
+        return '<section class="ref-group"><h3>' + cText(g.name_zh, g.name_en, 'nm') + '</h3>' +
+          g.item_ids.map(function (id) { return '<div class="ref-item">' + itemDetailHTML(IT[id], 'ref') + probesHTML(IT[id]) + '</div>'; }).join('') + '</section>';
+      }).join(''), closeBtn);
+    } else if (m.type === 'sugg') {
+      var d = m.draft;
+      var body = '<p class="muted small">' + T('sugg_lang_note') + '</p>' + (m.error ? '<div class="alert alert-error" role="alert">' + esc(m.error) + '</div>' : '') +
+        '<div class="field"><label for="sg-name">' + T('sugg_name', null, true) + ' *</label><input id="sg-name" name="name" type="text" maxlength="300" value="' + esc(d.name) + '" required></div>' +
+        '<div class="field"><label for="sg-detail">' + T('sugg_detail', null, true) + '</label><textarea id="sg-detail" name="detail" rows="4" maxlength="4000">' + esc(d.detail) + '</textarea></div>' +
+        '<div class="field"><label for="sg-group">' + T('sugg_group', null, true) + '</label><select id="sg-group" name="group_choice" data-act="sugg-group">' + groupOptions(d.group_choice) + '</select></div>' +
+        (d.group_choice === 'new' ? '<div class="field"><label for="sg-newgroup">' + T('sugg_new_group', null, true) + '</label><input id="sg-newgroup" name="new_group_name" type="text" maxlength="300" value="' + esc(d.new_group_name) + '"></div>' : '') +
+        '<fieldset class="field pos-field"><legend>' + T('sugg_position', null, true) + '</legend><div class="pos-row"><select id="sg-rel" name="position_relation" aria-label="' + esc(P('sugg_position')) + '">' +
+        [['', 'rel_none'], ['before', 'rel_before'], ['after', 'rel_after'], ['similar', 'rel_similar']].map(function (x) {
+          return '<option value="' + x[0] + '"' + (d.position_relation === x[0] ? ' selected' : '') + '>' + esc(P(x[1])) + '</option>';
+        }).join('') + '</select><select id="sg-target" name="position_target" aria-label="' + esc(P('sugg_target')) + '">' + targetOptions(d) + '</select></div></fieldset>';
+      h = modalShell(m.id ? T('sugg_title_edit', null, true) : T('sugg_title_new', null, true), '<form id="sugg-form" novalidate>' + body + '</form>',
+        '<button type="button" class="btn" data-act="close-modal">' + T('cancel', null, true) + '</button><button type="button" class="btn primary" data-act="save-sugg" data-testid="save-sugg">' + T('sugg_save', null, true) + '</button>');
+    }
+    $modal.innerHTML = h;
+  }
+  function readSuggForm() {
+    var f = document.getElementById('sugg-form'); if (!f) return;
+    ['name', 'detail', 'group_choice', 'new_group_name', 'position_relation', 'position_target'].forEach(function (k) { var el = f.elements[k]; if (el) ui.modal.draft[k] = el.value; });
+  }
+  function openModal(m, opener) {
+    ui.modalReturn = focusKey(opener || document.activeElement);
+    ui.modal = m; renderModal();
+    var first = m.type === 'sugg' ? document.getElementById('sg-name') : $modal.querySelector('button, input, select, textarea');
+    if (first) first.focus();
+  }
+  function closeModal() { ui.modal = null; renderModal(); restoreFocus(ui.modalReturn); }
+  function saveSugg() {
+    readSuggForm();
+    var m = ui.modal, d = m.draft;
+    d.name = (d.name || '').trim();
+    if (!d.name) { m.error = P('sugg_name_required'); renderModal(); document.getElementById('sg-name').focus(); return; }
+    if (d.position_relation && !d.position_target) { m.error = P('sugg_target_required'); renderModal(); document.getElementById('sg-target').focus(); return; }
+    if (!d.position_relation) d.position_target = '';
+    if (d.group_choice !== 'new') d.new_group_name = '';
+    commit(function () {
+      if (m.id) {
+        var s = S.suggestions.filter(function (x) { return x.id === m.id; })[0];
+        Object.keys(d).forEach(function (k) { s[k] = d[k]; }); s.updated_at = nowISO();
+      } else {
+        d.id = 's' + Date.now().toString(36) + rndInt(1e6).toString(36); d.created_at = nowISO();
+        S.suggestions.push(d);
+      }
+    });
+    ui.modal = null; renderModal(); restoreFocus(ui.modalReturn);
+  }
+
+  // ------------------------------------------------------------------ focus management
+  function focusKey(el) {
+    if (!el || !el.getAttribute) return null;
+    if (el.id) return '#' + el.id;
+    var act = el.getAttribute('data-act'); if (!act) return null;
+    return [act, el.getAttribute('data-ctx') || '', el.getAttribute('data-id') || ''];
+  }
+  function restoreFocus(k) {
+    if (!k) return;
+    var el = null;
+    if (typeof k === 'string') el = document.querySelector(k);
+    else {
+      el = document.querySelector('[data-act="' + k[0] + '"]' + (k[1] ? '[data-ctx="' + k[1] + '"]' : '') + (k[2] ? '[data-id="' + k[2] + '"]' : ''));
+      if ((!el || el.disabled) && (k[0] === 'move-up' || k[0] === 'move-down')) el = document.querySelector('[data-act="row"][data-ctx="' + k[1] + '"][data-id="' + k[2] + '"]');
+      if (!el && k[0] === 'remove') el = document.querySelector('[data-act="toggle-rank"][data-ctx="' + k[1] + '"][data-id="' + k[2] + '"]');
+    }
+    if (el && !el.disabled) { try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); } }
+  }
+  function render() {
+    var fk = focusKey(document.activeElement);
+    document.documentElement.lang = L() === 'en' ? 'en' : 'zh-CN';
+    document.title = P('title');
+    renderHeader(); renderStatus(); renderProgress();
+    var s = S && !ui.done ? STEPS[S.step] : null;
+    if (ui.done) $main.innerHTML = viewDone();
+    else if (!S) $main.innerHTML = '';
+    else if (s === 'info') $main.innerHTML = viewInfo();
+    else if (s.indexOf('g:') === 0) $main.innerHTML = viewGroup(s.slice(2));
+    else if (s === 'top') $main.innerHTML = viewTop();
+    else if (s === 'missing') $main.innerHTML = viewMissing();
+    else $main.innerHTML = viewReview();
+    $main.setAttribute('data-step', ui.done ? 'done' : s || '');
+    if (ui.modal) renderModal();
+    else restoreFocus(fk);
+  }
+  /** Refresh only the status text and Next button (used while typing, so inputs keep focus). */
+  function refreshNav() {
+    var ok = stepComplete(S.step), btn = document.querySelector('[data-testid=next]'), st = document.querySelector('[data-testid=ab-status]');
+    if (btn) btn.disabled = !ok;
+    if (st && STEPS[S.step] === 'info') { st.innerHTML = ok ? T('info_ready') : T('info_missing'); st.classList.toggle('ok', ok); }
+    renderProgress();
+  }
+
+  // ------------------------------------------------------------------ events
+  function handle(act, el, ev) {
+    var ctx = el.getAttribute('data-ctx'), id = el.getAttribute('data-id'), msg;
+    switch (act) {
+      case 'toggle-rank': commit(function () { msg = toggleRank(ctx, id); }); live(msg); break;
+      case 'card-rank':
+        if (ev.target.closest('details, summary, button, a, input, select, textarea')) return;
+        if (window.getSelection && String(window.getSelection()).length) return;
+        commit(function () { msg = toggleRank(ctx, id); }); live(msg); break;
+      case 'toggle-unable': commit(function () { msg = toggleUnable(ctx, id); }); live(msg); break;
+      case 'move-up': commit(function () { msg = moveRank(ctx, id, -1); }); if (msg) live(msg); break;
+      case 'move-down': commit(function () { msg = moveRank(ctx, id, 1); }); if (msg) live(msg); break;
+      case 'remove': commit(function () { msg = removeRank(ctx, id); }); live(msg); break;
+      case 'toggle-en': ui.showEn[id] = !ui.showEn[id]; render(); if (ui.modal) { renderModal(); restoreFocus(['toggle-en', '', id]); } break;
+      case 'show-group': openModal({ type: 'group', id: id }, el); break;
+      case 'open-ref': openModal({ type: 'ref' }, el); break;
+      case 'open-privacy': openModal({ type: 'privacy' }, el); break;
+      case 'close-modal': case 'modal-backdrop': closeModal(); break;
+      case 'goto': goStep(parseInt(id, 10)); break;
+      case 'next': if (stepComplete(S.step)) goStep(S.step + 1); break;
+      case 'prev': goStep(S.step - 1); break;
+      case 'add-sugg': {
+        var isG = ctx && ctx !== 'final';
+        openModal({ type: 'sugg', id: null, draft: { context: isG ? 'group' : 'final', group_id: isG ? ctx : null, name: '', detail: '', group_choice: isG ? ctx : '', new_group_name: '', position_relation: '', position_target: '' } }, el);
+        break;
+      }
+      case 'edit-sugg': openModal({ type: 'sugg', id: id, draft: JSON.parse(JSON.stringify(S.suggestions.filter(function (x) { return x.id === id; })[0])) }, el); break;
+      case 'del-sugg': if (window.confirm(P('confirm_delete'))) commit(function () { S.suggestions = S.suggestions.filter(function (x) { return x.id !== id; }); }); break;
+      case 'save-sugg': saveSugg(); break;
+      case 'submit': submit(); break;
+      case 'download-draft': downloadJSON(buildResponse(false)); break;
+      case 'download-local': { var raw = lsGet(KEY_LOCAL + ui.done.response_id); if (raw) downloadJSON(JSON.parse(raw)); break; }
+      case 'start-over': if (window.confirm(P('confirm_start_over'))) { lsDel(KEY_DRAFT); S = newState(); ui.restored = false; save(); render(); focusMain(); } break;
+      case 'new-response': if (window.confirm(P('confirm_new'))) { lsDel(KEY_DONE); ui.done = null; S = newState(); ui.restored = false; save(); render(); focusMain(); } break;
+      default: break;
+    }
+  }
+  var suppressClick = false;
+  document.addEventListener('click', function (ev) {
+    if (suppressClick) { ev.preventDefault(); ev.stopPropagation(); return; }
+    var el = ev.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    var act = el.getAttribute('data-act');
+    if (['lang', 'sugg-group', 'row', 'info', 'info-area', 'info-select'].indexOf(act) >= 0) return;
+    if (!S) return;
+    handle(act, el, ev);
+  });
+  document.addEventListener('input', function (ev) {
+    var el = ev.target, act = el.getAttribute && el.getAttribute('data-act');
+    if (act === 'info' && S) { S.respondent[el.name] = el.value; save(); refreshNav(); }
+  });
+  document.addEventListener('change', function (ev) {
+    var el = ev.target, act = el.getAttribute && el.getAttribute('data-act');
+    if (act === 'lang') {
+      var v = el.value;
+      if (!S || v === S.lang) return;
+      if (ui.done) { S.lang = v; render(); return; }
+      S.lang = v; S.lang_history.push({ lang: v, at: nowISO() });
+      save(); render(); if (ui.modal) renderModal();
+      var r = document.querySelector('input[name="lang"][value="' + v + '"]'); if (r) r.focus();
+      live(P('announce_lang'));
+    } else if (act === 'info-area') {
+      var a = S.respondent.areas, i = a.indexOf(el.value);
+      if (el.checked && i < 0) a.push(el.value);
+      if (!el.checked && i >= 0) a.splice(i, 1);
+      a.sort(function (x, y) { return AREAS.indexOf(x) - AREAS.indexOf(y); });
+      save(); render();
+    } else if (act === 'info-select') {
+      S.respondent[el.name] = el.value; save(); render();
+    } else if (act === 'sugg-group') {
+      readSuggForm(); renderModal(); var g = document.getElementById('sg-group'); if (g) g.focus();
+    }
+  });
+  document.addEventListener('toggle', function (ev) { var k = ev.target.getAttribute && ev.target.getAttribute('data-key'); if (k) ui.openDetails[k] = ev.target.open; }, true);
+  document.addEventListener('keydown', function (ev) {
+    if (ui.modal) {
+      if (ev.key === 'Escape') { ev.preventDefault(); closeModal(); return; }
+      if (ev.key === 'Tab') {
+        var f = $modal.querySelectorAll('button, input, select, textarea, summary, [tabindex="0"]');
+        if (!f.length) return;
+        if (ev.shiftKey && document.activeElement === f[0]) { ev.preventDefault(); f[f.length - 1].focus(); }
+        else if (!ev.shiftKey && document.activeElement === f[f.length - 1]) { ev.preventDefault(); f[0].focus(); }
+      }
+      return;
+    }
+    if (ev.key === 'Enter' && ev.target.getAttribute && ev.target.getAttribute('data-act') === 'info') { ev.preventDefault(); return; }
+    var row = ev.target.closest && ev.target.closest('.order-row');
+    if (!row || ev.target !== row) return;
+    var ctx = row.getAttribute('data-ctx'), id = row.getAttribute('data-id'), msg;
+    if ((ev.altKey || ev.ctrlKey) && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) {
+      ev.preventDefault(); commit(function () { msg = moveRank(ctx, id, ev.key === 'ArrowUp' ? -1 : 1); }); restoreFocus(['row', ctx, id]); if (msg) live(msg);
+    } else if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+      ev.preventDefault(); var sib = ev.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling; if (sib && sib.classList.contains('order-row')) sib.focus();
+    } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
+      ev.preventDefault();
+      var next = row.nextElementSibling && row.nextElementSibling.classList.contains('order-row') ? row.nextElementSibling : row.previousElementSibling;
+      var nk = next ? ['row', ctx, next.getAttribute('data-id')] : null;
+      commit(function () { msg = removeRank(ctx, id); }); restoreFocus(nk); live(msg);
+    }
+  });
+
+  // ------------------------------------------------------------------ drag and drop
+  // Drag an item into "Your ranking" (numbered slots), drag rows to reorder, drag a row back to the items to
+  // remove it. Mouse: drag from anywhere on a card or row. Touch / pen: drag from the ⠿ handle.
+  var drag = null;
+  function dragSource(ev) {
+    var t = ev.target;
+    if (!t || !t.closest || !S || ui.done) return null;
+    var h = t.closest('[data-drag]');
+    if (h) return { el: h, id: h.getAttribute('data-drag'), ctx: h.getAttribute('data-ctx'), handle: true };
+    if (ev.pointerType !== 'mouse') return null;
+    if (t.closest('.row-btns, details, summary, .gcard-foot, .icard-foot, a, input, select, textarea, .en-toggle')) return null;
+    var s = t.closest('.gcard-main, .icard-rank, .icard-body, .order-row');
+    if (!s || !s.getAttribute('data-id')) return null;
+    return { el: s, id: s.getAttribute('data-id'), ctx: s.getAttribute('data-ctx'), handle: false };
+  }
+  function dragUpdate(x, y) {
+    var d = drag, panel = document.querySelector('.order-panel[data-ctx="' + d.ctx + '"]');
+    d.ghost.style.left = (x + 14) + 'px'; d.ghost.style.top = (y + 10) + 'px';
+    var inside = false;
+    if (panel) { var pr = panel.getBoundingClientRect(); inside = x >= pr.left - 16 && x <= pr.right + 16 && y >= pr.top - 16 && y <= pr.bottom + 16; }
+    d.target = null;
+    if (panel) panel.classList.toggle('drop-active', inside);
+    if (inside) {
+      var list = panel.querySelector('.order-list');
+      var rows = Array.prototype.filter.call(list.querySelectorAll('.order-row'), function (r) { return r.getAttribute('data-id') !== d.id; });
+      var idx = 0;
+      rows.forEach(function (r) { var rr = r.getBoundingClientRect(); if (y > rr.top + rr.height / 2) idx++; });
+      var before = rows[idx] || list.querySelector('.order-slot') || null;
+      if (d.ph.parentNode !== list || d.ph.nextSibling !== before) list.insertBefore(d.ph, before);
+      d.target = { type: 'insert', index: idx };
+    } else {
+      if (d.ph.parentNode) d.ph.parentNode.removeChild(d.ph);
+      var over = document.elementFromPoint(x, y);
+      over = over && over.closest && over.closest('.grid9, .ilist');
+      if (d.fromRanked && over) d.target = { type: 'remove' };
+    }
+    d.ghost.classList.toggle('remove', !!(d.target && d.target.type === 'remove'));
+    d.ghost.querySelector('.dg-hint').textContent = d.target ? (d.target.type === 'remove' ? '✕ ' + P('remove') : '↓ ' + P('rank_n', { n: d.target.index + 1 })) : '';
+  }
+  function dragStart() {
+    var d = drag;
+    d.started = true;
+    try { d.src.el.setPointerCapture(d.pid); } catch (e) { /* ignore */ }
+    try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
+    document.body.classList.add('is-dragging');
+    d.ghost = document.createElement('div'); d.ghost.className = 'drag-ghost'; d.ghost.setAttribute('aria-hidden', 'true');
+    d.ghost.innerHTML = '<div class="dg-name">' + esc(plainName(d.id)) + '</div><div class="dg-hint"></div>';
+    document.body.appendChild(d.ghost);
+    d.ph = document.createElement('li'); d.ph.className = 'order-placeholder'; d.ph.setAttribute('aria-hidden', 'true');
+    var row = document.querySelector('.order-row[data-ctx="' + d.ctx + '"][data-id="' + d.id + '"]'); if (row) row.classList.add('drag-src');
+    var card = document.querySelector('[data-act="toggle-rank"][data-ctx="' + d.ctx + '"][data-id="' + d.id + '"]');
+    if (card) (card.closest('.gcard, .icard') || card).classList.add('drag-src');
+    (function scrollLoop() {
+      if (!drag || !drag.started) return;
+      var m = 70, v = 0;
+      if (drag.y < m) v = -Math.ceil((m - drag.y) / 5);
+      else if (drag.y > window.innerHeight - m) v = Math.ceil((drag.y - window.innerHeight + m) / 5);
+      if (v) { window.scrollBy(0, v); dragUpdate(drag.x, drag.y); }
+      requestAnimationFrame(scrollLoop);
+    })();
+  }
+  function dragCleanup() {
+    var d = drag; drag = null;
+    document.body.classList.remove('is-dragging');
+    if (d && d.ghost) d.ghost.remove();
+    if (d && d.ph && d.ph.parentNode) d.ph.parentNode.removeChild(d.ph);
+    suppressClick = true; setTimeout(function () { suppressClick = false; }, 60);
+    return d;
+  }
+  document.addEventListener('pointerdown', function (ev) {
+    if (ev.button !== 0 || drag) return;
+    var src = dragSource(ev);
+    if (!src) return;
+    drag = { src: src, ctx: src.ctx, id: src.id, pid: ev.pointerId, x0: ev.clientX, y0: ev.clientY, x: ev.clientX, y: ev.clientY, started: false, target: null,
+      fromRanked: rc(src.ctx).ranking.indexOf(src.id) >= 0 };
+    if (src.handle) ev.preventDefault();
+  });
+  document.addEventListener('pointermove', function (ev) {
+    if (!drag || ev.pointerId !== drag.pid) return;
+    drag.x = ev.clientX; drag.y = ev.clientY;
+    if (!drag.started) { if (Math.abs(ev.clientX - drag.x0) + Math.abs(ev.clientY - drag.y0) < 6) return; dragStart(); }
+    ev.preventDefault();
+    dragUpdate(ev.clientX, ev.clientY);
+  });
+  document.addEventListener('pointerup', function (ev) {
+    if (!drag || ev.pointerId !== drag.pid) return;
+    if (!drag.started) { drag = null; return; }
+    var d = dragCleanup(), msg = null;
+    if (d.target && d.target.type === 'insert') {
+      commit(function () {
+        var r = rc(d.ctx);
+        var i = r.ranking.indexOf(d.id); if (i >= 0) r.ranking.splice(i, 1);
+        var u = r.unable.indexOf(d.id); if (u >= 0) r.unable.splice(u, 1);
+        r.ranking.splice(Math.min(d.target.index, r.ranking.length), 0, d.id);
+        msg = P('announce_ranked', { name: nm(d.id), n: r.ranking.indexOf(d.id) + 1 });
+      });
+    } else if (d.target && d.target.type === 'remove') commit(function () { msg = removeRank(d.ctx, d.id); });
+    else render();
+    if (msg) live(msg);
+  });
+  document.addEventListener('pointercancel', function (ev) {
+    if (!drag || ev.pointerId !== drag.pid) return;
+    var started = drag.started; dragCleanup(); if (started) render();
+  });
+
+  // ------------------------------------------------------------------ init
+  function loadDraft() {
+    var raw = lsGet(KEY_DRAFT); if (!raw) return null;
+    try {
+      var d = JSON.parse(raw);
+      if (d.schema !== SCHEMA || d.bank_version !== BANK.version || !d.groups || !d.top) return null;
+      return d;
+    } catch (e) { return null; }
+  }
+  function init() {
+    if (!BANK || !I) { $main.textContent = 'Survey data failed to load.'; return; }
+    var doneRaw = lsGet(KEY_DONE);
+    if (doneRaw) { try { ui.done = JSON.parse(doneRaw); } catch (e) { ui.done = null; } }
+    if (ui.done) { S = { lang: ui.done.lang || 'bi' }; render(); return; }
+    var d = loadDraft();
+    if (d) { S = d; ui.restored = d.step > 0 || !!d.respondent.name; if (S.step > firstIncomplete()) S.step = firstIncomplete(); }
+    else S = newState();
+    save();
+    ui.healthPromise = checkHealth().then(function () { if (S && !ui.done) { S.mode = ui.mode; save(); } render(); });
+    render();
+  }
+  window.__survey = {
+    state: function () { return JSON.parse(JSON.stringify(S)); },
+    ui: function () { return { mode: ui.mode, done: ui.done, error: ui.error }; },
+    steps: STEPS.slice(),
+    buildResponse: function () { return buildResponse(false); }
+  };
+  init();
+})();
