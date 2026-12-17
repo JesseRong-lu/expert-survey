@@ -1,5 +1,5 @@
 /* Expert rubric survey (v2): step-by-step bilingual ranking questionnaire.
-   info -> guide -> rank sub-items of each of the 9 categories (one category per step) -> rank the 9 categories
+   info -> rank sub-items of each of the 9 categories (one category per step) -> rank the 9 categories
    -> optional additions -> review & submit. Vanilla JS, no build step, works from file:// too. */
 (function () {
   'use strict';
@@ -29,6 +29,8 @@
   var KEY_DONE = 'ers2:submitted:' + BANK.version;
   var KEY_LOCAL = 'ers2:local-response:';
   var params = new URLSearchParams(location.search);
+  // Previewing a design must not read or overwrite a participant's draft or receipt.
+  if (params.get('preview') === '1') { KEY_DRAFT += ':preview'; KEY_DONE += ':preview'; }
   var CFG = window.SURVEY_CONFIG;
   // Only deployment configuration can supply collectors. Never take a URL from a survey link.
   var ENDPOINTS = (CFG.endpoints && CFG.endpoints.length ? CFG.endpoints : [CFG.endpoint || ''])
@@ -45,17 +47,12 @@
   var $live = document.getElementById('live');
 
   var S = null;
-  var ui = { mode: 'checking', healthPromise: null, restored: false, storageOK: true, done: null, showEn: {}, practice: [],
+  var ui = { mode: 'checking', healthPromise: null, restored: false, storageOK: true, done: null, showEn: {}, allocating: false, allocFailed: false,
     openDetails: {}, modal: null, modalReturn: null, error: '', submitting: false };
 
   // ------------------------------------------------------------------ utilities
   function nowISO() { return new Date().toISOString(); }
   function rndInt(n) { var a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] % n; }
-  function shuffle(arr) {
-    var a = arr.slice();
-    for (var i = a.length - 1; i > 0; i--) { var j = rndInt(i + 1); var t = a[i]; a[i] = a[j]; a[j] = t; }
-    return a;
-  }
   function uuid() {
     try { if (crypto.randomUUID) return crypto.randomUUID(); } catch (e) { /* insecure context */ }
     var b = new Uint8Array(16); crypto.getRandomValues(b);
@@ -132,34 +129,131 @@
   function live(msg) { $live.textContent = ''; setTimeout(function () { $live.textContent = msg; }, 40); }
 
   // ------------------------------------------------------------------ state
+  // Williams squares: separate, frozen treatment permutations for each task.
+  // Position counts differ by at most one for every prefix of allocated rows.
+  // For odd n the second square reverses the first to balance directed neighbours.
+  var LABELS = {
+    pages: [0,1,4,2,8,5,3,6,7], top: [3,8,0,1,7,2,6,5,4],
+    G01: [3,4,1,5,0,2], G02: [0,2,3,1,5,4], G03: [3,1,2,0],
+    G04: [0,4,5,1,3,2], G05: [1,0,2,3], G06: [1,0],
+    G07: [2,1,3,0], G08: [0,2,1], G09: [1,2,0]
+  };
+  var ROWS = { 9:[0,4,7,2,5,8,1,6,3], 6:[0,2,5,3,1,4], 4:[0,3,1,2], 3:[0,2,1], 2:[0,1] };
+  function williams(ids, key, design) {
+    var n = ids.length, k = design.slot - 1;
+    var row = (ROWS[n][k % n] + design.shift) % n;
+    var order = ids.map(function (_, j) {
+      var delta = j % 2 ? (j + 1) / 2 : -j / 2;
+      return ids[LABELS[key][(n + row + delta) % n]];
+    });
+    if (n % 2 && Math.floor(k / n) % 2) order.reverse();
+    return order;
+  }
+  function useSteps(order) {
+    STEPS = ['info'].concat(order.map(function (id) { return 'g:' + id; })).concat(['top','missing','review']);
+  }
+  function assignOrder(slot, shift, source) {
+    var d = S.design = { name: 'williams-v1', slot: slot, shift: shift, source: source };
+    S.group_order = williams(GROUP_IDS, 'pages', d);
+    useSteps(S.group_order);
+    S.top.display_order = williams(GROUP_IDS, 'top', d);
+    GROUP_IDS.forEach(function (gid) {
+      var g = S.groups[gid];
+      g.display_order = williams(UNITS[gid].ids, gid, d);
+      if (g.display_order.length === 6) {
+        g.split = { phase: 0, parts: [0,3].map(function (i) {
+          return { ids: g.display_order.slice(i, i + 3), ranking: [], unable: [] };
+        }), picks: [] };
+      }
+    });
+    save();
+  }
+  function useLocalOrder() {
+    var n = Number(lsGet('ers2:local-order-v1')) || 0;
+    lsSet('ers2:local-order-v1', String((n + 1) % 36));
+    assignOrder((n % 36) + 1, rndShift(), 'local');
+  }
+  function rndShift() {
+    var key = 'ers2:local-shift-v1', v = lsGet(key);
+    if (v !== null && /^([0-9]|[12][0-9]|3[0-5])$/.test(v)) return Number(v);
+    var shift = rndInt(36); lsSet(key, String(shift)); return shift;
+  }
+  function startOrder() {
+    if (ui.allocating || !stepComplete(0)) return;
+    if (S.design) return goStep(1);
+    if (S.data_origin === 'preview') {
+      var row = Number(params.get('slot'));
+      assignOrder(Number.isInteger(row) && row >= 1 && row <= 36 ? row : 1, 0, 'preview');
+      return goStep(1);
+    }
+    if (LOCAL_ONLY) { useLocalOrder(); return goStep(1); }
+    // No participant details leave the device here. A retry reuses the same random ID.
+    var target = S, bases = ENDPOINTS.slice();
+    if (bases.indexOf(preferred) > 0) bases.unshift(bases.splice(bases.indexOf(preferred), 1)[0]);
+    ui.allocating = true; ui.allocFailed = false; render();
+    function attempt() {
+      if (target !== S || !ui.allocating) return;
+      if (!bases.length) {
+        ui.allocating = false; ui.allocFailed = true; render();
+        var alert = document.getElementById('order-error');
+        if (alert) alert.scrollIntoView({block:'center'});
+        return;
+      }
+      requestJSON(bases.shift() + 'api/order', JSON.stringify({response_id:target.response_id, data_origin:'real'}), 9500).then(function (r) {
+        if (target !== S || !ui.allocating) return;
+        var j = r && r.data;
+        if (!j || r.status !== 200 || j.response_id !== S.response_id || j.design !== 'williams-v1' ||
+            !Number.isInteger(j.slot) || j.slot < 1 || j.slot > 36 || !Number.isInteger(j.shift) || j.shift < 0 || j.shift >= 36) {
+          return attempt();
+        }
+        ui.allocating = false;
+        assignOrder(j.slot, j.shift, 'server');
+        if (stepComplete(0)) goStep(1); else render();
+      });
+    }
+    attempt();
+  }
+
   function newState() {
+    ui.allocating = false; ui.allocFailed = false;
+    useSteps(GROUP_IDS);
     var lang = params.get('lang');
     if (['zh', 'en', 'bi'].indexOf(lang) < 0) lang = 'bi';
     var groups = {};
     GROUP_IDS.forEach(function (gid) {
       var u = UNITS[gid];
-      groups[gid] = { level: u.level, parent_id: u.parent_id, display_order: shuffle(u.ids), ranking: [], unable: [], completed_at: null };
+      groups[gid] = { level: u.level, parent_id: u.parent_id, display_order: u.ids.slice(), ranking: [], unable: [], completed_at: null };
     });
     return {
       schema: SCHEMA, response_id: uuid(), bank_version: BANK.version,
       data_origin: params.get('preview') === '1' ? 'preview' : 'real', mode: null,
       lang: lang, lang_history: [{ lang: lang, at: nowISO() }], started_at: nowISO(), updated_at: nowISO(),
       step: 0, max_step: 0, respondent: { name: '', affiliation: '', areas: [], area_other: '', stage: '', stage_other: '', years: '' },
-      groups: groups, top: { display_order: shuffle(GROUP_IDS), ranking: [], unable: [] }, suggestions: []
+      group_order: GROUP_IDS.slice(), design: null, groups: groups, top: { display_order: GROUP_IDS.slice(), ranking: [], unable: [] }, suggestions: []
     };
   }
   function save() { if (!S || ui.done) return; S.updated_at = nowISO(); lsSet(KEY_DRAFT, JSON.stringify(S)); }
-  function commit(fn, msg) { fn(); save(); render(); if (msg) live(msg); }
+  function commit(fn, msg) {
+    var p = currentSplit(), final = p && p.phase === 3 ? rc(STEPS[S.step].slice(2)) : null;
+    var before = final && JSON.stringify(final);
+    fn();
+    if (final && before !== JSON.stringify(final)) p.edited = true;
+    save(); render(); if (msg) live(msg);
+  }
   function rc(ctx) {
     if (ctx === 'top') return { ranking: S.top.ranking, unable: S.top.unable, ids: S.top.display_order };
     var g = S.groups[ctx];
+    if (g.split && g.split.phase < 2) return g.split.parts[g.split.phase];
     return { ranking: g.ranking, unable: g.unable, ids: g.display_order };
   }
   function rankDone(ctx) { var r = rc(ctx); return r.ranking.length + r.unable.length === r.ids.length; }
   function stepComplete(i) {
     var s = STEPS[i];
     if (s === 'info') { var w = S.respondent; return !!(w.areas.length && w.stage); }
-    if (s.indexOf('g:') === 0) return rankDone(s.slice(2));
+    if (s.indexOf('g:') === 0) {
+      var g = S.groups[s.slice(2)];
+      return (!g.split || g.split.phase === 3) && rankDone(s.slice(2));
+    }
     if (s === 'top') return rankDone('top');
     return s === 'missing';
   }
@@ -180,6 +274,53 @@
   }
 
   // ------------------------------------------------------------------ ranking operations
+  // The full ranking stays empty until both triples and their merge are complete.
+  // At most five cross-triple comparisons are needed. Never concatenate independent ranks.
+  function currentSplit() {
+    var key = STEPS[S.step];
+    return key && key.indexOf('g:') === 0 ? S.groups[key.slice(2)].split : null;
+  }
+  function remaining(p) {
+    return p.parts.map(function (part) {
+      return part.ranking.filter(function (id) { return p.picks.indexOf(id) < 0; });
+    });
+  }
+  function updateMerge(g) {
+    var p = g.split, rem = remaining(p);
+    if (rem[0].length && rem[1].length) { p.phase = 2; return; }
+    g.ranking = p.picks.concat(rem[0], rem[1]);
+    g.unable = p.parts[0].unable.concat(p.parts[1].unable);
+    p.phase = 3;
+  }
+  function stageRender() {
+    save(); render();
+    var head = document.getElementById('split-title');
+    if (head) { head.focus({preventScroll:true}); head.scrollIntoView({block:'start'}); }
+  }
+  function splitNext(p, gid) {
+    if (p.phase >= 2 || !rankDone(gid)) return;
+    if (p.phase === 0) p.phase = 1; else updateMerge(S.groups[gid]);
+    stageRender();
+  }
+  function splitBack(p, gid) {
+    if (p.phase === 3) {
+      S.groups[gid].ranking = []; S.groups[gid].unable = [];
+      S.groups[gid].completed_at = null;
+    }
+    if (p.picks.length) { p.picks.pop(); p.phase = 2; }
+    else p.phase = p.phase === 1 ? 0 : 1;
+    stageRender();
+  }
+  function pickWinner(gid, id) {
+    var g = S.groups[gid], p = g.split;
+    if (p.phase !== 2 || !remaining(p).some(function (q) { return q[0] === id; })) return;
+    p.picks.push(id); updateMerge(g); stageRender();
+  }
+  function canAdvance() {
+    var p = currentSplit();
+    return p && p.phase < 2 ? rankDone(STEPS[S.step].slice(2)) : stepComplete(S.step);
+  }
+
   function toggleRank(ctx, id) {
     var r = rc(ctx), i = r.ranking.indexOf(id);
     if (i >= 0) { r.ranking.splice(i, 1); return P('announce_removed', { name: nm(id) }); }
@@ -207,16 +348,13 @@
   }
   function markGroupTime() {
     var s = STEPS[S.step];
-    if (s.indexOf('g:') === 0 && rankDone(s.slice(2))) S.groups[s.slice(2)].completed_at = nowISO();
+    if (s.indexOf('g:') === 0 && stepComplete(S.step)) S.groups[s.slice(2)].completed_at = nowISO();
   }
 
   // ------------------------------------------------------------------ navigation
-  // The guide shares preparation step 0. Keep the v2 draft indices and exported step_order stable.
-  function goStep(i, guide) {
-    if (i < 0 || i >= STEPS.length || i > firstIncomplete()) return;
+  function goStep(i) {
+    if (i < 0 || i >= STEPS.length || i > firstIncomplete() || (i > 0 && !S.design)) return;
     markGroupTime();
-    S.guide = i === 0 && !!guide && stepComplete(0);
-    ui.practice = [];
     S.step = i; S.max_step = Math.max(S.max_step || 0, i); ui.error = '';
     save(); render(); focusMain();
   }
@@ -248,7 +386,7 @@
     return new Promise(function (resolve) {
       var left = ENDPOINTS.length, finished = false;
       ENDPOINTS.forEach(function (base) {
-        requestJSON(base + 'api/health', null, 4500).then(function (r) {
+        requestJSON(base + 'api/health', null, 10000).then(function (r) {
           if (finished) return;
           if (r && r.status === 200 && r.data.mode === 'server' && r.data.bank_version === BANK.version) {
             preferred = base;
@@ -275,7 +413,7 @@
       started_at: S.started_at, submitted_at: final ? nowISO() : null, draft_copy: !final,
       respondent: { name: w.name.trim(), affiliation: w.affiliation.trim(), areas: w.areas.slice(), area_other: w.areas.indexOf('other') >= 0 ? w.area_other.trim() : '',
         stage: w.stage, stage_other: w.stage === 'other' ? w.stage_other.trim() : '', years: w.years },
-      step_order: STEPS.slice(),
+      step_order: STEPS.slice(), order_design: S.design,
       groups: groups,
       top: { display_order: S.top.display_order.slice(), ranking: S.top.ranking.slice(), unable: S.top.unable.slice() },
       suggestions: S.suggestions.map(function (s) {
@@ -428,8 +566,13 @@
   }
   function navBar(statusHTML, ok) {
     var i = S.step, last = i === STEPS.length - 1;
-    var next = last ? '' : '<button type="button" class="btn primary" data-act="next" data-testid="next"' + (stepComplete(i) ? '' : ' disabled') + '>' + T(S.guide ? 'guide_start' : 'next', null, true) + ' →</button>';
-    var prev = i > 0 || S.guide ? '<button type="button" class="btn" data-act="prev" data-testid="prev">← ' + T('prev', null, true) + '</button>' : '';
+    var p = currentSplit();
+    var label = ui.allocating ? 'assigning' : ui.allocFailed && i === 0 ? 'retry_order' :
+      p && p.phase < 2 ? (p.phase === 0 ? 'next_three' : 'compare_next') : 'next';
+    var next = last || (p && p.phase === 2) ? '' : '<button type="button" class="btn primary" data-act="next" data-testid="next"' +
+      (canAdvance() && !ui.allocating ? '' : ' disabled') + '>' + T(label, null, true) + ' →</button>';
+    var prev = i > 0 ? '<button type="button" class="btn" data-act="prev" data-testid="prev">← ' +
+      T(p && p.phase === 2 && p.picks.length ? 'undo_pick' : 'prev', null, true) + '</button>' : '';
     var sub = last ? submitButton() : '';
     return '<div class="actionbar"><div class="ab-inner"><div class="ab-status' + (ok ? ' ok' : '') + '" data-testid="ab-status">' + (statusHTML || '') + '</div><div class="ab-btns">' + prev + next + sub + '</div></div></div>';
   }
@@ -464,7 +607,7 @@
     $status.innerHTML = '<div class="sb-inner">' + parts.join('') + '</div>';
   }
   function renderProgress() {
-    if (ui.done || !S || S.guide) { $progress.innerHTML = ''; return; }
+    if (ui.done || !S) { $progress.innerHTML = ''; return; }
     var reach = S.step === 0 && !S.max_step ? 0 : firstIncomplete(), n = STEPS.length - 1;
     var segs = STEPS.map(function (s, i) {
       var cls = (i === S.step ? 'cur' : '') + (stepComplete(i) && i <= (S.max_step || 0) ? ' seg-done' : '') + (i <= reach ? '' : ' locked');
@@ -495,33 +638,9 @@
       '<div class="field"><label for="f-years">' + T('f_years', null, true) + '</label><select id="f-years" data-act="info-select" name="years"><option value="">' + esc(P('f_choose')) + '</option>' +
       YEARS.map(function (y) { return opt('years_', y, w.years); }).join('') + '</select></div></form>' +
       '<p class="privacy-line">' + T('privacy_short') + ' <button type="button" class="link-btn" data-act="open-privacy">' + T('details', null, true) + '</button></p></div>';
+    if (ui.allocFailed) h += '<div class="alert alert-warn" role="alert" id="order-error">' + T('allocation_failed') +
+      '<p><button type="button" class="link-btn" data-act="use-local">' + T('use_local', null, true) + '</button></p></div>';
     return h + navBar(ok ? T('info_ready') : T('info_missing'), ok);
-  }
-
-  function viewGuide() {
-    var outline = [['1–' + GROUP_IDS.length, 'guide_groups'], [STEPS.indexOf('top'), 'guide_top'],
-      [STEPS.indexOf('missing'), 'guide_extra'], [STEPS.indexOf('review'), LOCAL_ONLY ? 'guide_offline' : 'guide_review']];
-    var list = det('guide-list', T('guide_list', null, true), '<ol>' + GROUP_IDS.map(function (id) {
-        return '<li>' + dual(esc(entZh(id)), esc(entEn(id))) + '</li>';
-      }).join('') + '</ol>');
-    var rows = outline.map(function (row, i) {
-      return '<li><span class="guide-number">' + row[0] + '</span><div>' + T(row[1]) + (i === 0 ? list : '') + '</div></li>';
-    }).join('');
-    var practice = ['A', 'B', 'C'].map(function (id) {
-      var rank = ui.practice.indexOf(id) + 1;
-      return '<button type="button" ' + attrsFor('practice', null, id) + ' aria-pressed="' + !!rank +
-        '" aria-label="' + esc(P('rank_card_label', { name: id, state: rank ? P('rank_n', { n: rank }) : P('not_ranked') })) +
-        '"><span aria-hidden="true" class="badge' + (rank ? '' : ' empty') + '">' + (rank || '+') + '</span>' + id + '</button>';
-    }).join('');
-    return '<div class="step step-guide" data-testid="step-guide">' +
-      '<div class="guide-head"><h2>' + T('guide_title') + '</h2><p>' + T('guide_meta', { n: STEPS.length - 1 }) + '</p></div>' +
-      '<div class="guide-grid"><section><h3>' + T('guide_outline', null, true) + '</h3><ol class="guide-outline">' + rows + '</ol></section>' +
-      '<section><h3>' + T('guide_how', null, true) + '</h3><p>' + T('guide_pick') + '</p>' +
-      '<div class="guide-try"><div class="guide-try-head"><strong>' + T('guide_try', null, true) + '</strong>' +
-      '<button type="button" class="link-btn" data-act="practice-reset">' + T('guide_reset', null, true) + '</button></div>' +
-      '<div class="guide-choices">' + practice + '</div><div class="muted small">' + T('guide_note') + '</div></div>' +
-      '<p>' + T('guide_adjust') + '</p><p>' + T('guide_unable') + '</p></section></div>' +
-      '<p class="legend">' + T('legend') + '</p></div>' + navBar('', true);
   }
 
   // All ten ranking pages use the same card controls and the same ordering panel.
@@ -558,8 +677,42 @@
     return '<div class="rank-layout"><div class="grid9' + (ids.length === 2 ? ' grid-pair' : '') +
       '" role="list" data-testid="grid9">' + cards + '</div>' + orderPanel(ctx) + '</div>';
   }
+  function pairView(gid, p) {
+    var cols = remaining(p).map(function (part) { return part[0]; });
+    // Alternate which triple is on the left, independent of the choice made.
+    if ((p.picks.length + S.design.slot) % 2 === 0) cols.reverse();
+    return '<div class="grid9 grid-pair compare-grid" data-testid="pair">' + cols.map(function (id) {
+      var e = IT[id], key = 'i:' + id;
+      return '<div class="gcard" data-iid="' + id + '"><button type="button" class="gcard-main" ' +
+        attrsFor('prefer', gid, id) + '><span class="gname item-name">' + cText(e.name_zh, e.name_en, 'nm', key) +
+        '</span><span class="item-q">' + cText(e.question_zh, e.question_en, 'q', key) +
+        '</span><span class="pick-cta">' + T('prefer_this', null, true) + '</span></button>' +
+        '<div class="gcard-foot"><button type="button" class="link-btn" ' + attrsFor('show-item', null, id) +
+        '>' + T('defs_label', null, true) + '</button>' + enToggle(key) + '</div></div>';
+    }).join('') + '</div>';
+  }
+  function splitLayout(gid, p) {
+    var phase = p.phase, title = ['first_three','second_three','choose_more','check_six'][phase];
+    var html = '<section class="split-stage" data-phase="' + phase + '">' +
+      '<div class="split-steps" aria-hidden="true">' + ['part_one','part_two','part_pair','part_check'].map(function (k,i) {
+        return '<span class="' + (i === phase ? 'current' : i < phase ? 'past' : '') + '">' + T(k) + '</span>';
+      }).join('') + '</div><h3 id="split-title" tabindex="-1">' + T(title) + '</h3>';
+    if (phase < 2) {
+      html += '<p class="how muted small">' + T('triple_hint') + '</p>' + rankLayout(gid);
+    } else if (phase === 2) {
+      html += '<p class="how muted small">' + T('pair_hint', { n:p.picks.length + 1 }) + '</p>' + pairView(gid,p);
+    } else {
+      html += '<p class="how muted small">' + T('check_hint') + '</p><div class="check-ranking">' + orderPanel(gid) + '</div>';
+      if (!p.edited && p.picks.length) html += '<button class="link-btn" type="button" data-act="undo-pick">' + T('undo_pick', null, true) + '</button>';
+      var key = 'cards:' + gid;
+      if (!rankDone(gid)) ui.openDetails[key] = true;
+      html += det(key, T('all_six', null, true), '<div class="grid9" role="list" data-testid="grid9">' +
+        rc(gid).ids.map(function (id) { return rankCard(gid,id); }).join('') + '</div>', 'full-cards');
+    }
+    return html + '</section>';
+  }
   function viewGroup(gid) {
-    var g = G[gid], u = UNITS[gid], idx = GROUP_IDS.indexOf(gid) + 1;
+    var g = G[gid], u = UNITS[gid], idx = S.step, p = S.groups[gid].split;
     var probe = u.level === 'probe';
     var intro = probe
       ? '<div class="probe-context"><p class="instr">' + T(gid === 'G08' ? 'focus_known' : 'focus_variant') + '</p>' +
@@ -567,10 +720,11 @@
       : '<p class="reminder">' + T('reminder', null, true) + '</p><p class="instr">' + T('group_intro', { n: u.ids.length }) + '</p>';
     var sugg = S.suggestions.filter(function (s) { return s.context === 'group' && s.group_id === gid; });
     var st = rankStatus(gid);
+    if (p && p.phase === 2) st = [T('compare_status'), false];
     return '<div class="step step-group" data-testid="step-group" data-gid="' + gid + '">' +
       '<div class="step-head"><div class="kicker">' + T('category_k', { i: idx }, true) + '</div><h2 class="group-title">' + cText(g.name_zh, g.name_en, 'nm', 'g:' + gid) + '</h2>' +
       (probe ? '' : '<p class="gnote">' + cText(g.survey_note_zh, g.survey_note_en, 'nt') + '</p>') + enToggle('g:' + gid) + '</div>' +
-      intro + errorBox() + '<p class="how muted small">' + T('how_to') + '</p>' + rankLayout(gid) +
+      errorBox() + (p ? splitLayout(gid, p) : intro + '<p class="how muted small">' + T('how_to') + '</p>' + rankLayout(gid)) +
       '<div class="block-sugg"><button type="button" class="btn small" ' + attrsFor('add-sugg', gid, null) + ' data-testid="suggest-group">＋ ' + T('suggest_group', null, true) + '</button>' +
       (sugg.length ? suggestionList(sugg, true) : '') + '</div></div>' + navBar(st[0], st[1]);
   }
@@ -622,7 +776,7 @@
       '<dt>' + T('f_areas', null, true) + '</dt><dd>' + esc(areaTxt) + '</dd>' +
       '<dt>' + T('f_stage', null, true) + '</dt><dd>' + (w.stage ? esc(P('stage_' + w.stage)) + (w.stage_other ? '（' + esc(w.stage_other) + '）' : '') : '—') + '</dd>' +
       (w.years ? '<dt>' + T('f_years', null, true) + '</dt><dd>' + esc(P('years_' + w.years)) + '</dd>' : '') + '</dl></section>';
-    h += '<section class="review-sec"><h3>' + T('r_groups') + '</h3><div class="review-groups">' + GROUP_IDS.map(function (gid, k) {
+    h += '<section class="review-sec"><h3>' + T('r_groups') + '</h3><div class="review-groups">' + S.group_order.map(function (gid, k) {
       return '<div class="rg"><div class="rs-head"><h4>' + (k + 1) + '. ' + cText(G[gid].name_zh, G[gid].name_en, 'nm') + '</h4>' + editBtn(k + 1) + '</div>' + rankedList(rc(gid)) + '</div>';
     }).join('') + '</div></section>';
     h += '<section class="review-sec"><div class="rs-head"><h3>' + T('r_top') + '</h3>' + editBtn(STEPS.indexOf('top')) + '</div><div data-testid="review-top">' + rankedList(rc('top')) + '</div></section>';
@@ -774,11 +928,10 @@
     document.documentElement.lang = L() === 'en' ? 'en' : 'zh-CN';
     document.title = P('title');
     renderHeader(); renderStatus(); renderProgress();
-    var s = S && !ui.done ? (S.guide ? 'guide' : STEPS[S.step]) : null;
+    var s = S && !ui.done ? STEPS[S.step] : null;
     if (ui.done) $main.innerHTML = viewDone();
     else if (!S) $main.innerHTML = '';
     else if (s === 'info') $main.innerHTML = viewInfo();
-    else if (s === 'guide') $main.innerHTML = viewGuide();
     else if (s.indexOf('g:') === 0) $main.innerHTML = viewGroup(s.slice(2));
     else if (s === 'top') $main.innerHTML = viewTop();
     else if (s === 'missing') $main.innerHTML = viewMissing();
@@ -790,7 +943,7 @@
   /** Refresh only the status text and Next button (used while typing, so inputs keep focus). */
   function refreshNav() {
     var ok = stepComplete(S.step), btn = document.querySelector('[data-testid=next]'), st = document.querySelector('[data-testid=ab-status]');
-    if (btn) btn.disabled = !ok;
+    if (btn) btn.disabled = !ok || ui.allocating;
     if (st && STEPS[S.step] === 'info') { st.innerHTML = ok ? T('info_ready') : T('info_missing'); st.classList.toggle('ok', ok); }
     renderProgress();
   }
@@ -811,19 +964,24 @@
       case 'open-privacy': openModal({ type: 'privacy' }, el); break;
       case 'close-modal': case 'modal-backdrop': closeModal(); break;
       case 'goto': goStep(parseInt(id, 10)); break;
-      case 'next':
-        if (!stepComplete(S.step)) break;
-        if (S.step === 0 && !S.guide) goStep(0, true);
+      case 'next': {
+        if (!canAdvance()) break;
+        var split = currentSplit();
+        if (S.step === 0) startOrder();
+        else if (split && split.phase < 2) splitNext(split, STEPS[S.step].slice(2));
         else goStep(S.step + 1);
         break;
-      case 'prev': goStep(S.guide ? 0 : S.step - 1, S.step === 1); break;
-      case 'practice': {
-        var idx = ui.practice.indexOf(id);
-        if (idx < 0) ui.practice.push(id);
-        else ui.practice.splice(idx, 1);
-        render(); live(ui.practice.join(', ') || P('order_empty')); break;
       }
-      case 'practice-reset': ui.practice = []; render(); live(P('order_empty')); break;
+      case 'prev': case 'undo-pick': {
+        var part = currentSplit();
+        if (part && (part.phase === 1 || part.phase === 2 || act === 'undo-pick')) splitBack(part, STEPS[S.step].slice(2));
+        else goStep(S.step - 1);
+        break;
+      }
+      case 'prefer': pickWinner(ctx, id); break;
+      case 'use-local':
+        if (!S.design && ui.allocFailed && stepComplete(0)) { ui.allocFailed = false; useLocalOrder(); goStep(1); }
+        break;
       case 'add-sugg': {
         var isG = ctx && ctx !== 'final';
         openModal({ type: 'sugg', id: null, draft: { context: isG ? 'group' : 'final', group_id: isG ? ctx : null, name: '', detail: '', group_choice: isG ? ctx : '', new_group_name: '', position_relation: '', position_target: '' } }, el);
@@ -917,7 +1075,7 @@
     if (h) return { el: h, id: h.getAttribute('data-drag'), ctx: h.getAttribute('data-ctx'), handle: true };
     if (ev.pointerType !== 'mouse') return null;
     if (t.closest('.row-btns, details, summary, .gcard-foot, a, input, select, textarea, .en-toggle')) return null;
-    var s = t.closest('.gcard-main, .order-row');
+    var s = t.closest('.gcard-main[data-act=toggle-rank], .order-row');
     if (!s || !s.getAttribute('data-id')) return null;
     return { el: s, id: s.getAttribute('data-id'), ctx: s.getAttribute('data-ctx'), handle: false };
   }
@@ -1037,8 +1195,18 @@
       render(); resumePending(); return;
     }
     var d = loadDraft();
-    if (d) { S = d; ui.restored = d.step > 0 || !!d.guide || !!d.respondent.name || !!d.respondent.areas.length || !!d.respondent.stage; if (S.step > firstIncomplete()) S.step = firstIncomplete(); }
-    else S = newState();
+    if (d) {
+      S = d;
+      // Keep the order and ranking method of any v2 response already in progress.
+      if (!S.group_order) {
+        S.group_order = GROUP_IDS.slice();
+        if (S.max_step > 0 || S.step > 0) S.design = {name:'legacy',source:'legacy'};
+      }
+      delete S.guide;
+      useSteps(S.group_order);
+      ui.restored = S.step > 0 || !!d.respondent.name || !!d.respondent.areas.length || !!d.respondent.stage;
+      if (S.step > firstIncomplete()) S.step = firstIncomplete();
+    } else S = newState();
     save();
     probe();
     render();
@@ -1046,7 +1214,7 @@
   window.__survey = {
     state: function () { return JSON.parse(JSON.stringify(S)); },
     ui: function () { return { mode: ui.mode, done: ui.done, error: ui.error }; },
-    steps: STEPS.slice(),
+    get steps() { return STEPS.slice(); },
     buildResponse: function () { return buildResponse(false); }
   };
   init();
