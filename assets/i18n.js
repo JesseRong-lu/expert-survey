@@ -40,6 +40,7 @@ window.I18N = {
   area_geometry_topology: ["几何与拓扑", "Geometry and topology"],
   area_analysis: ["分析", "Analysis"],
   area_pde: ["偏微分方程", "Partial differential equations"],
+  area_dynamical_systems: ["动力系统", "Dynamical systems"],
   area_probability_statistics: ["概率与统计", "Probability and statistics"],
   area_combinatorics: ["组合", "Combinatorics"],
   area_logic_foundations: ["逻辑与基础", "Logic and foundations"],

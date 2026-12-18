@@ -19,7 +19,7 @@
     else UNITS[g.id] = { level: 'probe', ids: IT[g.item_ids[0]].probe_ids.slice(), parent_id: g.item_ids[0] };
   });
   var STEPS = ['info'].concat(GROUP_IDS.map(function (g) { return 'g:' + g; })).concat(['top', 'missing', 'review']);
-  var AREAS = ['algebra', 'number_theory', 'geometry_topology', 'analysis', 'pde', 'probability_statistics',
+  var AREAS = ['algebra', 'number_theory', 'geometry_topology', 'analysis', 'pde', 'dynamical_systems', 'probability_statistics',
     'combinatorics', 'logic_foundations', 'applied_computational', 'other'];
   var STAGES = ['phd_student', 'postdoc', 'assistant', 'associate', 'full', 'industry', 'other'];
   var YEARS = ['lt3', '3_10', '10_20', 'gt20'];
